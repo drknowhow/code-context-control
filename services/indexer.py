@@ -103,6 +103,23 @@ DEFAULT_CODE_EXTS = frozenset({
 # stands in for it.
 _WINDOW_MAX_TOKENS = 400
 
+# A chunk is a slice of whole lines, so sections sharing one line (every key
+# of a minified JSON file) each carry the entire line. Nesting repeats text
+# legitimately, so the bound is a ratio plus a floor small files never reach;
+# past it the fallback chunker, which covers the file once, takes over.
+_CHUNK_MAX_AMPLIFICATION = 4
+_CHUNK_AMPLIFICATION_FLOOR = 64 * 1024
+# A line longer than this is minified or data; the fallback then cuts the
+# file into character windows, because 40 such lines are not a chunk.
+_LONG_LINE_CHARS = 2000
+_CHAR_WINDOW = 4000
+
+
+def _amplified(chunks: list, content: str) -> bool:
+    """True when the chunks hold far more text than the file they came from."""
+    total = sum(len(c.get("content") or "") for c in chunks)
+    return total > _CHUNK_MAX_AMPLIFICATION * len(content) + _CHUNK_AMPLIFICATION_FLOOR
+
 
 class CodeIndex:
     """TF-IDF based code search index with structural awareness."""
@@ -790,7 +807,7 @@ class CodeIndex:
             ast_sections = extract_sections_ast(content, ext)
             if ast_sections:
                 ast_chunks = self._chunk_by_ast(ast_sections, lines, doc_id)
-                if ast_chunks:
+                if ast_chunks and not _amplified(ast_chunks, content):
                     return ast_chunks
         except Exception:
             pass
@@ -800,11 +817,43 @@ class CodeIndex:
             chunks = self._chunk_by_indent(lines, doc_id, ext)
         elif ext in ('.js', '.ts', '.tsx', '.jsx'):
             chunks = self._chunk_by_braces(lines, doc_id, ext)
+        if chunks and _amplified(chunks, content):
+            chunks = []
 
-        # Fallback: fixed-size chunks with overlap
+        # Fallback: fixed-size chunks with overlap, or character windows when
+        # the lines are too long for a line count to bound a chunk.
         if not chunks:
-            chunks = self._chunk_fixed(lines, doc_id, chunk_size=40, overlap=10)
+            if any(len(line) > _LONG_LINE_CHARS for line in lines):
+                chunks = self._chunk_by_chars(content, doc_id)
+            else:
+                chunks = self._chunk_fixed(lines, doc_id, chunk_size=40, overlap=10)
 
+        return chunks
+
+    def _chunk_by_chars(self, content: str, doc_id: str,
+                        window: int = _CHAR_WINDOW) -> list:
+        """Cut a minified or data file into adjacent character windows.
+
+        No overlap, so the chunks hold the file exactly once. Line numbers are
+        0-indexed like the other chunkers and name the lines a window touches.
+        """
+        chunks = []
+        line = 0
+        for start in range(0, len(content), window):
+            piece = content[start:start + window]
+            newlines = piece.count('\n')
+            if piece.strip():
+                chunks.append({
+                    "id": f"{doc_id}::chars_{start}",
+                    "doc_id": doc_id,
+                    "content": piece,
+                    "tokens": count_tokens(piece),
+                    "type": "block",
+                    "name": None,
+                    "line_start": line,
+                    "line_end": line + newlines - (1 if piece.endswith('\n') and newlines else 0),
+                })
+            line += newlines
         return chunks
 
     def _chunk_by_ast(self, sections: list, lines: list, doc_id: str) -> list:
