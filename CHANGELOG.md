@@ -4,6 +4,23 @@ All notable changes to Code Context Control (C3) are documented here.
 The format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.164.1] - 2026-12-04
+
+### Fixed — minified files no longer multiply in the index and embedding store
+
+- A chunk is a slice of whole lines, so every key of a one-line JSON file
+  carried the whole file: a 12.4 MB file became 480 chunks of 12.4 MB, and
+  one project's `.c3/embeddings` reached 38.8 GB. When a file's chunks hold
+  more than 4x its text (plus 64 KB), the indexer now falls back to a
+  chunker that covers it once, cutting lines over 2,000 characters into
+  4,000-character windows.
+- The embedder stores at most 8,000 characters per chunk (the model reads
+  about 2k tokens) and skips files over 250,000 tokens, which stay in the
+  lexical index.
+- An existing bloated store does not shrink on its own: delete
+  `.c3/embeddings` with the C3 server for that project stopped, and it is
+  rebuilt.
+
 ## [2.164.0] - 2026-11-14
 
 ### Added — the vault backup is on by default on Windows and repairs itself

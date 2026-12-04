@@ -31,6 +31,13 @@ DEFAULT_MIN_SCORE_OTHER = 0.55
 # A redundant build is worth far less than a responsive server, so we give up
 # and degrade rather than block. See _acquire_build_lock().
 _BUILD_LOCK_WAIT_SECONDS = 30.0
+# The embedding model reads about 2k tokens, so text past this changes no
+# vector; chromadb stores each document several times (row, full-text index,
+# write queue), so every stored character costs several on disk.
+_EMBED_MAX_CHARS = 8000
+# A file this large is data, not something to find by meaning. The lexical
+# index still covers it.
+_EMBED_MAX_FILE_TOKENS = 250_000
 
 # ── Store safety (issue #180) ─────────────────────────────
 # A damaged HNSW segment does not just fail to load. chromadb's loader
@@ -860,12 +867,20 @@ class EmbeddingIndex:
                 # Remove old chunks for this file before re-embedding
                 self._remove_file_chunks(doc_id)
 
+                doc = (getattr(code_index, "documents", None) or {}).get(doc_id) or {}
+                if doc.get("tokens", 0) > _EMBED_MAX_FILE_TOKENS:
+                    self._file_hashes[doc_id] = new_hash
+                    files_skipped += 1
+                    chunks_skipped += len(file_chunks)
+                    _report()
+                    continue
+
                 # Batch embed
                 batch_ids = []
                 batch_texts = []
                 batch_metas = []
                 for chunk_id, chunk in file_chunks:
-                    text = chunk.get("content", "").strip()
+                    text = chunk.get("content", "").strip()[:_EMBED_MAX_CHARS]
                     if not text or len(text) < 20:
                         chunks_skipped += 1
                         continue
