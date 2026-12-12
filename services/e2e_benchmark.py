@@ -1205,13 +1205,13 @@ class E2EBenchmark:
                     provider=r.get("provider", ""),
                 )
                 # Restore scores from cached dicts
-                for field, cls in (("c3_score", EvalScore), ("baseline_score", EvalScore)):
-                    d = r.get(field, {})
+                for score_name, cls in (("c3_score", EvalScore), ("baseline_score", EvalScore)):
+                    d = r.get(score_name, {})
                     score = cls()
                     for k, v in d.items():
                         if hasattr(score, k):
                             setattr(score, k, v)
-                    setattr(tr, field, score)
+                    setattr(tr, score_name, score)
                 tr._from_cache = True
                 results.append(tr)
             return results
