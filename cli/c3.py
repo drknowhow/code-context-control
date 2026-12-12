@@ -96,7 +96,7 @@ console = Console() if HAS_RICH else None
 # Config
 CONFIG_DIR = ".c3"
 CONFIG_FILE = ".c3/config.json"
-__version__ = "2.164.1"
+__version__ = "2.164.2"
 
 # The PreToolUse matcher for native subagent calls (installer and hub migration).
 AGENT_MATCHER = "Agent|Task"
@@ -289,8 +289,10 @@ _STALE_MCP_TOOLS = {
 }
 
 # Claude Code built-in read/nav tools. Used across multiple tiers.
+# Allow rules name the tool alone: Claude Code reads `Tool(*)` in an allow rule
+# as "working directories only" and warns at startup.
 _CC_BUILTINS_READ = [
-    "Read(*)", "Glob(*)", "Grep(*)", "LS(*)",
+    "Read", "Glob", "Grep", "LS(*)",
     "NotebookRead(*)", "WebSearch",
     "Task",  # subagent launcher
     "TodoWrite", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "TaskOutput",
@@ -300,8 +302,20 @@ _CC_BUILTINS_READ = [
 
 # Claude Code built-in edit tools — present in standard/permissive only.
 _CC_BUILTINS_EDIT = [
+    "Write", "Edit", "MultiEdit(*)", "NotebookEdit",
+]
+
+# The read-only tier's deny rules for the same tools. In a deny rule `Tool(*)`
+# still blocks the tool everywhere.
+_CC_EDIT_DENY = [
     "Write(*)", "Edit(*)", "MultiEdit(*)", "NotebookEdit(*)",
 ]
+
+# Allow rules earlier versions wrote. Still C3-owned, so re-applying a tier
+# removes them instead of keeping them as the user's own.
+_RETIRED_ALLOW = {
+    "Read(*)", "Glob(*)", "Grep(*)", "Write(*)", "Edit(*)", "NotebookEdit(*)",
+}
 
 # Safe read-only shell commands (navigation + inspection, no writes).
 _BASH_READONLY = [
@@ -365,7 +379,7 @@ def _build_permission_tier(tier: str, include_mcp_wildcard: bool = False) -> dic
     if tier == "read-only":
         return {"permissions": {
             "allow": mcp + _CC_BUILTINS_READ + _BASH_READONLY,
-            "deny":  _CC_BUILTINS_EDIT + [
+            "deny":  _CC_EDIT_DENY + [
                 "Bash(rm -rf *)", "Bash(sudo *)", "Bash(eval *)",
             ],
         }}
@@ -415,7 +429,7 @@ def _c3_managed_permission_entries() -> tuple[set, set]:
     Used to tell C3-managed permission rules apart from user-added ones so a
     tier change replaces only the former and preserves the latter.
     """
-    managed_allow: set = set()
+    managed_allow: set = set(_RETIRED_ALLOW)
     managed_deny: set = set()
     for _tier in PERMISSION_TIERS:
         perms = _build_permission_tier(_tier, include_mcp_wildcard=True)["permissions"]
