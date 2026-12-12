@@ -4,6 +4,21 @@ All notable changes to Code Context Control (C3) are documented here.
 The format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.164.2] - 2026-12-12
+
+### Fixed — Claude Code no longer warns about C3's allow rules at startup
+
+- Permission tiers now allow `Read`, `Glob`, `Grep`, `Write`, `Edit` and
+  `NotebookEdit` by bare name. Current Claude Code reads the old `Tool(*)`
+  form as "working directories only" and warned once per rule.
+- The bare name allows every path, as `Tool(*)` did in older Claude Code. In
+  the `read-only`, `standard` and `permissive` tiers, reads outside the working
+  directories no longer prompt; in `standard` and `permissive`, edits there
+  don't either.
+- Deny rules are unchanged: `Tool(*)` still blocks the tool everywhere.
+- Existing projects keep the old rules until the tier is applied again
+  (`c3 permissions <tier>`).
+
 ## [2.164.1] - 2026-12-04
 
 ### Fixed — minified files no longer multiply in the index and embedding store
