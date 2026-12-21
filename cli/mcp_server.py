@@ -807,7 +807,7 @@ def _finalize_response(ctx: Context, tool_name: str, args: dict,
 # Each tool's first docstring line should state WHEN to reach for it —
 # that's what Claude reads when selecting between tools.
 
-@mcp.tool()
+@mcp.tool(annotations={"readOnlyHint": True})
 async def c3_search(query: str, action: str = "code", top_k: int = 3,
               max_tokens: int = 1200, prefetch: bool = False,
               scope: str = "", ignore_case: bool = False,
@@ -901,7 +901,7 @@ async def c3_memory(action: str, query: str = "", fact: str = "",
         )
 
 
-@mcp.tool()
+@mcp.tool(annotations={"readOnlyHint": True})
 async def c3_read(file_path: str, symbols: Any = None, lines: Any = None,
             include_docstrings: bool = True, ctx: Context = None) -> str:
     """READ source, or MAP a file when called with only file_path (read-only, plan-mode safe).
