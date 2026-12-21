@@ -67,7 +67,12 @@ def _exercise(host: str, tmp_path: Path) -> None:
                     initialized = await client.initialize()
                     assert "C3" in _field(initialized, "serverInfo", "server_info").name
                     tools = await client.list_tools()
-                    assert "c3_read" in {t.name for t in tools.tools}
+                    assert {"c3_shell", "c3_edit", "c3_memory"} <= {t.name for t in tools.tools}
+                    read_only = {
+                        t.name for t in tools.tools
+                        if t.annotations and _field(t.annotations, "readOnlyHint", "read_only_hint")
+                    }
+                    assert read_only == {"c3_read", "c3_search"}
                     response = await client.call_tool("c3_read", {"file_path": "example.py", "lines": [1, 2]})
                     assert not _field(response, "isError", "is_error")
                     assert "42" in "\n".join(getattr(c, "text", "") for c in response.content)

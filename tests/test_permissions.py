@@ -30,8 +30,8 @@ def _registered_c3_tools() -> set[str]:
     """Scrape cli/mcp_server.py for @mcp.tool() async def c3_* registrations."""
     mcp_server = Path(__file__).parent.parent / "cli" / "mcp_server.py"
     text = mcp_server.read_text(encoding="utf-8")
-    # Match: @mcp.tool() (+newline) async def c3_xxx(
-    pattern = re.compile(r"@mcp\.tool\(\)\s*\nasync\s+def\s+(c3_\w+)\s*\(")
+    # Match both bare decorators and those that declare tool annotations.
+    pattern = re.compile(r"@mcp\.tool\(.*\)\s*\nasync\s+def\s+(c3_\w+)\s*\(")
     return {f"mcp__c3__{name}" for name in pattern.findall(text)}
 
 
@@ -39,6 +39,7 @@ class TestPermissionRegistry(unittest.TestCase):
     def test_all_registered_tools_in_allow_list(self):
         """_C3_MCP_ALLOW must include every c3_* tool registered in mcp_server.py."""
         registered = _registered_c3_tools()
+        self.assertTrue({"mcp__c3__c3_read", "mcp__c3__c3_search"} <= registered)
         allow_set = set(_C3_MCP_ALLOW)
         missing = registered - allow_set
         self.assertFalse(

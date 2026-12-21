@@ -4,6 +4,16 @@ All notable changes to Code Context Control (C3) are documented here.
 The format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.164.3] - 2026-12-21
+
+### Fixed
+
+- `c3_read` and `c3_search` now advertise the MCP `readOnlyHint` so clients
+  can recognize these operations during unattended reviews. Access Guard
+  still applies. Shell, editing and mixed-purpose tools keep their existing
+  approval behavior.
+- C3 now requires FastMCP 2.2.7 or later for tool annotations.
+
 ## [2.164.2] - 2026-12-12
 
 ### Fixed — Claude Code no longer warns about C3's allow rules at startup

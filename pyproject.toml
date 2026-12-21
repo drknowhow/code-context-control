@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "code-context-control"
-version = "2.164.2"
+version = "2.164.3"
 description = "Local MCP code-intelligence for AI coding tools: surgical search/read/edit, agent-config version history, path-level access + masking guards, and a multi-project hub."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -31,7 +31,7 @@ classifiers = [
 ]
 dependencies = [
     "tiktoken>=0.7.0",
-    "fastmcp>=2.0.0",
+    "fastmcp>=2.2.7",
     "tomlkit>=0.13.2",
     "watchdog>=4.0.0",
     "tree-sitter>=0.22.0",
