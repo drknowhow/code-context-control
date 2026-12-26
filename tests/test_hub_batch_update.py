@@ -131,41 +131,5 @@ class BatchRoute(unittest.TestCase):
         self.assertFalse(st["running"])
 
 
-class GlobalClaudeMd(unittest.TestCase):
-    def _home(self, tmp, text):
-        md = Path(tmp) / ".claude" / "CLAUDE.md"
-        md.parent.mkdir(parents=True)
-        md.write_text(text, encoding="utf-8")
-        return md
-
-    def _block(self):
-        return f"{C3_BLOCK_BEGIN}\n{c3._GLOBAL_CLAUDE_MD_CONTENT.strip()}\n{C3_BLOCK_END}"
-
-    def test_up_to_date_file_is_not_rewritten(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            md = self._home(tmp, "# Mine\n\nkeep me\n\n" + self._block() + "\n")
-            from services import atomic_json
-            out = io.StringIO()
-            with mock.patch.object(Path, "home", return_value=Path(tmp)), \
-                    mock.patch.object(Path, "write_text") as plain_write, \
-                    mock.patch.object(atomic_json, "write_text_atomic") as write, \
-                    contextlib.redirect_stdout(out):
-                c3._ensure_global_claude_md()
-            write.assert_not_called()
-            plain_write.assert_not_called()
-            self.assertIn("Kept", out.getvalue())
-            self.assertIn("keep me", md.read_text(encoding="utf-8"))
-
-    def test_outdated_block_is_replaced_and_user_text_kept(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            md = self._home(tmp, f"# Mine\n\nkeep me\n\n{C3_BLOCK_BEGIN}\nold\n{C3_BLOCK_END}\n")
-            with mock.patch.object(Path, "home", return_value=Path(tmp)):
-                c3._ensure_global_claude_md()
-            text = md.read_text(encoding="utf-8")
-            self.assertIn("keep me", text)
-            self.assertNotIn("\nold\n", text)
-            self.assertIn(c3._GLOBAL_CLAUDE_MD_CONTENT.strip().splitlines()[0], text)
-
-
 if __name__ == "__main__":
     unittest.main()

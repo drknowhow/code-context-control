@@ -96,7 +96,7 @@ console = Console() if HAS_RICH else None
 # Config
 CONFIG_DIR = ".c3"
 CONFIG_FILE = ".c3/config.json"
-__version__ = "2.164.3"
+__version__ = "2.165.0"
 
 # The PreToolUse matcher for native subagent calls (installer and hub migration).
 AGENT_MATCHER = "Agent|Task"
@@ -4479,14 +4479,11 @@ def cmd_pipe(args):
     return common_cmd_pipe(args, _command_deps())
 
 
-from services.claude_md import C3_COMPACT_WORKFLOW as _SHARED_C3_COMPACT_WORKFLOW
+from services.claude_md import C3_CLAUDE_WORKFLOW as _CLAUDE_MD_CONTENT
+from services.claude_md import C3_COMPACT_WORKFLOW as _C3_COMPACT_WORKFLOW
 from services.claude_md import VSCODE_INSTRUCTIONS_FILE
 from services.claude_md import VSCODE_SESSION_INIT as _VSCODE_SESSION_INIT
 from services.claude_md import adapt_workflow_for_ide as _adapt_workflow_for_ide
-
-_C3_COMPACT_WORKFLOW = _SHARED_C3_COMPACT_WORKFLOW
-
-_CLAUDE_MD_CONTENT = _C3_COMPACT_WORKFLOW
 
 # Copilot and Codex run without PreToolUse hooks and without /clear, so both
 # docs get the hookless restatement of the mandate (see PROFILES in core/ide.py).
@@ -5159,116 +5156,54 @@ def _uninstall_mcp_all(project_path: str, include_global: bool = True):
                 pass
 
 
-_GLOBAL_CLAUDE_MD_CONTENT = """\
-# C3 - Global Enforcement (applies to all projects with C3 installed)
-
-## Tool Discipline
-When C3 MCP tools are available (c3_search, c3_read, c3_edit, c3_validate, etc.),
-you MUST use them instead of native tools (Read, Grep, Glob, Edit, Write).
-
-Native tools are blocked by PreToolUse hooks in C3 projects. Do NOT attempt them without
-a prior c3_* call — they will be denied.
-
-**This applies for the ENTIRE conversation**, not just the first few turns. Do not drift
-back to native tools as the task progresses.
-
-## Quick Reference
-- **Search**: `c3_search(query=..., action='code|files|semantic')` — before Grep/Glob
-- **Read**: `c3_read(file_path)` maps a file (or directory), then `c3_read(symbols=['Class.method'])` — before native Read
-- **Impact**: `c3_impact(target='symbol')` — blast-radius check before editing shared symbols
-- **Edit**: `c3_edit(file_path=..., old_string=..., new_string=...)` — before Edit/Write
-- **Validate**: `c3_validate(file_path=...)` — after every edit (pyright/tsc type check if installed)
-- **Filter**: `c3_filter(text=...)` — for terminal output >10 lines
-- **Shell**: `c3_shell(cmd, timeout=60)` — structured shell exec (tests/git/build). Auto-filters output, logs git mutations to the ledger. Native Bash for interactive/TTY only
-- **Memory**: `c3_memory(action='recall')` — full recall. `index` + `fetch` for token-efficient two-step retrieval
-- **Sessions** (v2.143.0+): `c3_session(action='note', data=<done>, reasoning=<next steps>)` before you stop; `c3_session(action='stale', target=<id>, reasoning=<why>)` when your work supersedes, finishes or abandons an earlier session (`action='list'` shows them). The Hub/Desk Sessions view resumes the rest
-- **Delegate**: `c3_delegate(task, task_type, context|file_path)` — your own provider one tier down (default `backend='host'`, `tier='small'`; Claude Code: Haiku) for bounded answers: summarize a diff/log, explain a function, triage a traceback. `scout=true` lets it look files up itself; `write_paths='a.py,b.py'` has Sonnet make a change you specified in only those files and return the diff. Multi-step work: the `c3-scout` (haiku) / `c3-worker` (sonnet) subagents; an `Agent` call with no `model` runs one tier below you (pass `model=` to choose)
-- **Local CI** (v2.79.0+): `c3_ci(action='inspect|run|rerun|failures')` — run THIS repo's real `.github/workflows` here instead of pushing for feedback. `run` executes in `needs` order; `failures` gives {file,line,message}; `rerun` retries only what failed. Only `FULL_CI_PASS` means safe to push — `PARTIAL_PASS` means something did not run (other OS, unsupported action, or your selection).
-- **Bitbucket** (v2.30.0+, when `c3 bitbucket login` has run): `c3_bitbucket(action='list_prs|get_pr|merge_pr|...')` — self-hosted Bitbucket Data Center / Server. Token in OS keyring; mutating actions auto-log to the edit ledger.
-- **Cross-project** (v2.31.0+): `c3_project(action='list|scan|search|read|edit|...', project='<name|path>')` — discover and operate on OTHER c3-installed projects. Reads run freely; writes (edit/shell/memory) need `allow_write=true`.
-- **Masked paths** (v2.63.0+): content prefixed `[c3-mask:transformed]` is a policy-transformed VIEW, not the file. Values may be synthetic, rows withheld, bodies stripped — don't copy literals out of it or infer completeness from it. Masked paths are read-only and refuse shell/git/validate/impact/filter/delegate (`[c3-mask:unsupported]`). That's policy, not a transient error — report the block instead of routing around it.
-- **Confirm holds** (v2.97.0+): `[c3-access:confirm]` is a PAUSE, not a block — a human must approve this exact write. Since v2.100.0 the agent-config files (`.mcp.json`, instruction docs, `.claude` hook/skill/agent/command bodies) hold by default in EVERY C3 project, reads stay open. Read the S8 tail: it names the filed request (`c3_override(action='wait', request_id='...', timeout_s=180)`, then retry the same call once if approved), or names a surface that files one, or gives a reason to obey. Never retry before a decision and never route around a hold via the shell.
-
-## Self-Check
-If you haven't called a c3_* tool in several turns during active development, re-engage
-the C3 workflow. Drift is the most common failure mode.
-"""
-
-
-# C3 marker used to detect whether the global CLAUDE.md was written by C3
+# First line of the block C3 wrote into ~/.claude/CLAUDE.md up to 2.164, before
+# it had markers. Only used to find that block and take it out.
 _GLOBAL_CLAUDE_MD_MARKER = "# C3 - Global Enforcement"
 
 
-def _ensure_global_claude_md() -> None:
-    """Write or update ~/.claude/CLAUDE.md with C3 discipline instructions.
+def _retire_global_claude_md() -> None:
+    """Take C3's block out of ~/.claude/CLAUDE.md.
 
-    - Creates the file if it doesn't exist.
-    - Updates the C3 section if present but outdated.
-    - Preserves any user-written content outside the C3 section.
+    Up to 2.164 C3 kept a copy of its rules there. The MCP server sends them
+    now, in the projects where C3 runs, so the copy only cost tokens in every
+    session of every project. The user's own text stays; a file that held
+    nothing but the block is deleted, because C3 created it.
 
     Every install-mcp calls this, and the hub's batch update runs several
-    installs at once. An unchanged file is left alone, and a changed one is
-    replaced atomically: a plain truncate-and-write let a concurrent run read
-    the file empty and write back the C3 block alone, dropping the user's text.
+    installs at once: a changed file is replaced atomically, and a file another
+    run has already removed is no error.
     """
     from services.atomic_json import write_text_atomic
+    from services.claude_md import C3_BLOCK_BEGIN, C3_BLOCK_END, strip_c3_block
 
     global_md = Path.home() / ".claude" / "CLAUDE.md"
-    global_md.parent.mkdir(parents=True, exist_ok=True)
-
-    if not global_md.exists():
-        write_text_atomic(global_md, _GLOBAL_CLAUDE_MD_CONTENT)
-        print(f"Wrote {global_md}  (global C3 enforcement)")
+    try:
+        existing = global_md.read_text(encoding="utf-8")
+    except FileNotFoundError:
         return
 
-    existing = global_md.read_text(encoding="utf-8")
-
-    # The C3-managed region is delimited by explicit BEGIN/END sentinels (the
-    # same ones used for project instruction docs). This is unambiguous, so
-    # user-written content outside the markers — including H1 headings that
-    # happen to mention "C3" or "Tool Discipline" — is never swallowed.
-    from services.claude_md import C3_BLOCK_BEGIN, C3_BLOCK_END, merge_c3_block
-
-    wrapped = f"{C3_BLOCK_BEGIN}\n{_GLOBAL_CLAUDE_MD_CONTENT.strip()}\n{C3_BLOCK_END}"
-
-    # Markers already present → surgical, marker-bounded replacement.
-    if C3_BLOCK_BEGIN in existing:
-        merged = merge_c3_block(existing, wrapped)
-        if merged == existing:
-            print(f"Kept  {global_md}  (C3 enforcement up to date)")
+    if C3_BLOCK_BEGIN in existing or C3_BLOCK_END in existing:
+        remainder = strip_c3_block(existing)
+        if remainder is None:
+            print(f"Warning: {global_md} has a C3 block with damaged markers; remove it by hand.")
             return
-        write_text_atomic(global_md, merged)
-        print(f"Updated {global_md}  (refreshed C3 enforcement)")
+    elif existing.startswith(_GLOBAL_CLAUDE_MD_MARKER) or f"\n{_GLOBAL_CLAUDE_MD_MARKER}" in existing:
+        # Marker-less block: from its heading to the next top-level heading.
+        # C3's text has exactly one H1, so the next one is the user's.
+        start = 0 if existing.startswith(_GLOBAL_CLAUDE_MD_MARKER) else existing.index(f"\n{_GLOBAL_CLAUDE_MD_MARKER}") + 1
+        following = re.search(r"^# ", existing[start + len(_GLOBAL_CLAUDE_MD_MARKER):], re.MULTILINE)
+        end = start + len(_GLOBAL_CLAUDE_MD_MARKER) + following.start() if following else len(existing)
+        parts = [p for p in (existing[:start].rstrip(), existing[end:].strip()) if p]
+        remainder = "\n\n".join(parts) + "\n" if parts else ""
+    else:
         return
 
-    # Legacy marker-less C3 region → one-time migration into the marked block.
-    # Bound the region from the legacy heading to the NEXT top-level (``# ``)
-    # heading. C3's own content has exactly one H1 (the legacy heading itself),
-    # so the next H1 reliably marks where user content resumes; we deliberately
-    # do NOT skip H1s containing "C3"/"Tool Discipline" (the old heuristic did,
-    # which is what swallowed user headings).
-    if _GLOBAL_CLAUDE_MD_MARKER in existing:
-        start = existing.index(_GLOBAL_CLAUDE_MD_MARKER)
-        rest = existing[start + len(_GLOBAL_CLAUDE_MD_MARKER):]
-        end_offset = len(rest)  # default: to EOF
-        running = 0
-        for line in rest.split("\n"):
-            running += len(line) + 1
-            if line.startswith("# "):
-                end_offset = running - len(line) - 1
-                break
-        end = start + len(_GLOBAL_CLAUDE_MD_MARKER) + end_offset
-        before = existing[:start].rstrip()
-        after = existing[end:].lstrip()
-        parts = [p for p in (before, wrapped, after) if p]
-        write_text_atomic(global_md, "\n\n".join(parts) + "\n")
-        print(f"Updated {global_md}  (migrated C3 enforcement to markers)")
-        return
-
-    # User has their own CLAUDE.md with no C3 content — append the marked block.
-    merged = existing.rstrip() + "\n\n" + wrapped + "\n"
-    write_text_atomic(global_md, merged)
-    print(f"Updated {global_md}  (appended C3 enforcement)")
+    if remainder.strip():
+        write_text_atomic(global_md, remainder.rstrip() + "\n")
+        print(f"Updated {global_md}  (removed C3's old rules; the MCP server sends them now)")
+    else:
+        global_md.unlink(missing_ok=True)
+        print(f"Deleted {global_md}  (it held only C3's old rules; the MCP server sends them now)")
 
 
 def _instruction_documents_for_project() -> list[tuple[str, str]]:
@@ -6033,10 +5968,10 @@ def cmd_install_mcp(args):
 
     _sync_project_instruction_docs(str(target), sm)
 
-    # ── User-global C3 enforcement ──────────────────────────────
+    # ── Rules C3 used to keep in the user's global CLAUDE.md ────
     if profile.name == "claude-code":
         try:
-            _ensure_global_claude_md()
+            _retire_global_claude_md()
         except Exception as e:
             print(f"Warning: Could not update global CLAUDE.md: {e}")
 
