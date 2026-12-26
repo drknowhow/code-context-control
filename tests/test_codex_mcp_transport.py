@@ -66,6 +66,7 @@ def _exercise(host: str, tmp_path: Path) -> None:
                                          client_info=Implementation(name=host, version="test")) as client:
                     initialized = await client.initialize()
                     assert "C3" in _field(initialized, "serverInfo", "server_info").name
+                    assert initialized.instructions.startswith("C3: local code intelligence")
                     tools = await client.list_tools()
                     assert {"c3_shell", "c3_edit", "c3_memory"} <= {t.name for t in tools.tools}
                     read_only = {
