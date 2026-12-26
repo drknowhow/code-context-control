@@ -4,6 +4,26 @@ All notable changes to Code Context Control (C3) are documented here.
 The format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.165.0] - 2026-12-26
+
+### Changed — C3's rules load once, and take about 0.3k tokens instead of 7.6k
+
+- A Claude Code session used to start with C3's rules three times: in the
+  project's `CLAUDE.md`, in `~/.claude/CLAUDE.md` and in the MCP server's
+  instructions. They were paid for again after every compaction and in every
+  subagent. The MCP server now sends one short core (`C3_CORE`), so the rules
+  load where C3 runs and nowhere else.
+- The block in `CLAUDE.md` is now two lines and the pointer to the repo map.
+- `c3 install-mcp` takes C3's block out of `~/.claude/CLAUDE.md`. Your own text
+  there stays. The file is deleted only when the block was all it held.
+- Rules for one tool (CI verdicts, credentials, Jira, sub-projects and so on)
+  are in that tool's description, which loads when the tool does. Holds, masked
+  views and blocked edits explain themselves when they happen, as before.
+- The old text said that hooks block native reads. By default they only advise
+  on reads and block native edits; the new text no longer claims otherwise.
+- `AGENTS.md` and `copilot-instructions.md` are unchanged.
+- Run `c3 install-mcp` in a project to get the short block.
+
 ## [2.164.3] - 2026-12-21
 
 ### Fixed

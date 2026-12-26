@@ -13,6 +13,7 @@ from pathlib import Path
 
 from services.claude_md import (
     C3_BLOCK_BEGIN,
+    C3_CLAUDE_WORKFLOW,
     C3_COMPACT_WORKFLOW,
     C3_NANO_WORKFLOW,
     NO_HOOK_HEADER,
@@ -91,10 +92,10 @@ class TestVSCodeSessionInit(unittest.TestCase):
         self.assertNotIn("tool_search_tool_regex", _AGENTS_MD_CONTENT)
         self.assertIn("[mcp_servers.c3]", _AGENTS_MD_CONTENT)
 
-    def test_claude_md_keeps_hook_enforcement(self):
+    def test_claude_md_gets_no_hookless_text_and_no_vscode_step(self):
         from cli.c3 import _CLAUDE_MD_CONTENT
 
-        self.assertIn("enforced by hooks", _CLAUDE_MD_CONTENT)
+        self.assertNotIn("no hooks", _CLAUDE_MD_CONTENT)
         self.assertNotIn("tool_search_tool_regex", _CLAUDE_MD_CONTENT)
 
 
@@ -224,11 +225,11 @@ class TestGeneratorWiring(unittest.TestCase):
         self.assertTrue(workflow.startswith(VSCODE_SESSION_INIT))
         self.assertNotIn("enforced by hooks", workflow)
 
-    def test_claude_code_profile_is_untouched(self):
+    def test_claude_code_profile_gets_the_short_block(self):
         mgr = self._manager(instructions_file="CLAUDE.md",
                             supports_hooks=True, supports_clear=True)
         workflow = mgr._build_c3_workflow()
-        self.assertEqual(workflow, C3_COMPACT_WORKFLOW)
+        self.assertEqual(workflow, C3_CLAUDE_WORKFLOW)
 
 
 if __name__ == "__main__":

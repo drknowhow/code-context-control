@@ -19,6 +19,31 @@ from core import count_tokens
 # Default truncation limit (Claude Code truncates after 200 lines)
 TRUNCATION_LIMIT = 200
 
+# The rules every C3 session starts with. The MCP server sends them as its
+# instructions, so they load exactly where C3 runs, subagents included, and
+# nowhere else. Keep this short: it is paid for at every session start and
+# after every compaction. A rule for one tool belongs in that tool's
+# description, which loads when the tool does; a rule for one refusal belongs
+# in the refusal's own text.
+C3_CORE = """\
+C3: local code intelligence for this project. Use the c3_* tools before the native read, search and edit tools. \
+Go native when a c3_* call failed or fell short, and say which.
+- Find: c3_search. Read: c3_read(file_path) maps a file or folder, then symbols= or lines=. The repo map is .c3/MAP.md.
+- Shared symbol: c3_impact before you change it. Edit: c3_edit, then c3_validate.
+- Commands: c3_shell; over a minute, c3_shell_job.
+- Earlier knowledge: c3_memory(action='recall'). Before you stop or clear: c3_session(action='note').
+- [c3-access:confirm] is a hold: a person must approve that call. Do what its text says. \
+[c3-mask:...] marks a changed view, not the file: copy no values from it. Never route around either.
+- CI, Jira, Bitbucket, credentials, other projects, delegation, agent-config history: load that c3_* tool; \
+its description holds the rules. Never reveal a secret; pass env_creds."""
+
+# What C3 writes into CLAUDE.md. Claude Code gets C3_CORE from the MCP server,
+# so the file only says where the rules are and what to do without them.
+C3_CLAUDE_WORKFLOW = """\
+C3 runs in this project. Its rules come with the `c3` MCP server's instructions and with each c3_* tool's description.
+If no c3_* tools are listed, the server did not start: tell the user (`c3 doctor` shows why) and use the native tools."""
+
+# The full workflow, for hosts whose instruction doc is all they get (Copilot).
 C3_COMPACT_WORKFLOW = """\
 ## C3 Tools — MANDATORY (enforced by hooks)
 Native tools (Read, Grep, Glob, Edit, Write) are **blocked by PreToolUse hooks** unless a c3_* tool \
@@ -369,6 +394,9 @@ class ClaudeMdManager:
         if self.instructions_file == "AGENTS.md" and self.supports_hooks:
             from services.agents_workflow import AGENTS_MD_WORKFLOW
             return AGENTS_MD_WORKFLOW
+
+        if self.instructions_file == "CLAUDE.md" and self.supports_hooks:
+            return C3_CLAUDE_WORKFLOW
 
         workflow = C3_NANO_WORKFLOW if nano else C3_COMPACT_WORKFLOW
 
