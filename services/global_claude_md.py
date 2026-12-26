@@ -2,9 +2,9 @@
 
 Up to 2.164 ``c3 install-mcp`` kept a copy of C3's rules in that file. The MCP
 server sends them now, where C3 runs, so the copy only costs tokens in every
-session of every project. The file is the user's. C3 deletes it when all of it
-is a text that C3 is known to have written, and never edits it: with anything
-else in it, the user is told what can go.
+session of every project. The file is the user's, so C3 never edits or deletes
+it: it renames the file when all of it is a text that C3 is known to have
+written, and otherwise only says that the old rules may be there.
 """
 import hashlib
 import os
@@ -33,7 +33,7 @@ def is_all_ours(text: str) -> bool:
 
 
 def retire(path: Path) -> str:
-    """Delete the file at ``path`` if all of it is C3's; says what was done, "" for nothing."""
+    """Rename the file at ``path`` if all of it is C3's; says what was done, "" for nothing."""
     try:
         linked = path.is_symlink() or path.stat().st_nlink > 1
         raw = path.read_bytes()
@@ -43,17 +43,16 @@ def retire(path: Path) -> str:
     if _HEADING not in text.removeprefix("\ufeff").splitlines():
         return ""
     if linked or not is_all_ours(text):
-        return (f"Note: {path} still holds C3's old rules, from the heading \"{_HEADING}\" on. "
-                "The MCP server sends them now: delete them there to save about 1,700 tokens in every session.")
+        return (f"Note: {path} may hold old rules of C3's (\"{_HEADING}\"). It was left as it is. "
+                "The MCP server sends the rules now, so you can remove what you recognise as C3's.")
 
-    # Installs run side by side and an editor may save at any moment. Moving the
-    # file aside is one step, so what is deleted is what was checked.
-    aside = path.with_name(f"{path.name}.c3-old-{uuid.uuid4().hex}")
+    # Installs run side by side, and a program that has the file open can still
+    # write to it after the move. So the moved file stays, and nothing is lost.
+    aside = path.with_name(f"{path.name}.c3-old-{uuid.uuid4().hex[:8]}")
     try:
         os.rename(path, aside)
         if aside.read_bytes() == raw:
-            aside.unlink()
-            return f"Deleted {path}  (it held only C3's old rules, which the MCP server sends now)"
+            return f"Renamed {path} to {aside.name}  (it held only C3's old rules, which the MCP server sends now)"
         os.link(aside, path)  # unlike a rename, never replaces a file that is there by now
         aside.unlink()
         return ""

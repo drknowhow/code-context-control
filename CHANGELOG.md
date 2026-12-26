@@ -14,11 +14,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   subagent. The MCP server now sends one short core (`C3_CORE`), so the rules
   load where C3 runs and nowhere else.
 - The block in `CLAUDE.md` is now two lines and the pointer to the repo map.
-- `c3 install-mcp` for Claude Code deletes `~/.claude/CLAUDE.md` when all of it
-  is a text that C3 is known to have written. It no longer edits that file: when
-  there is anything else in it, or it is a link, C3 says which part can go and
-  leaves it to you. An older C3 on the same machine writes its block back when
-  it installs.
+- `c3 install-mcp` for Claude Code renames `~/.claude/CLAUDE.md` to
+  `CLAUDE.md.c3-old-...` when all of it is a text that C3 is known to have
+  written. It no longer edits that file, and never deletes it: when there is
+  anything else in it, or it is a link, C3 says so and leaves it to you. An
+  older C3 on the same machine writes its block back when it installs.
 - Rules for one tool (CI verdicts, credentials, Jira, sub-projects and so on)
   are in that tool's description, which loads when the tool does. Holds, masked
   views and blocked edits explain themselves when they happen, as before.

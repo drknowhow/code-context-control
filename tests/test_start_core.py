@@ -93,7 +93,7 @@ class HandedOffRules(unittest.TestCase):
 
 
 class GlobalFile(unittest.TestCase):
-    """~/.claude/CLAUDE.md is the user's: C3 deletes it when all of it is C3's, and never edits it."""
+    """~/.claude/CLAUDE.md is the user's: C3 renames it when all of it is C3's, and never edits or deletes it."""
 
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -110,8 +110,11 @@ class GlobalFile(unittest.TestCase):
     def test_a_file_that_is_all_ours_goes(self):
         for text in (OLD, OLD + "\n", MARKED + "\n", "\ufeff" + OLD, (MARKED + "\n").replace("\n", "\r\n")):
             self.md.write_bytes(text.encode("utf-8"))
-            self.assertIn("Deleted", global_claude_md.retire(self.md))
-            self.assertEqual(list(self.md.parent.iterdir()), [])
+            self.assertIn("Renamed", global_claude_md.retire(self.md))
+            self.assertFalse(self.md.exists())
+            self.assertEqual(self._others(), [text.encode("utf-8")])
+            self.assertEqual(global_claude_md.retire(self.md), "")
+            next(self.md.parent.iterdir()).unlink()
 
     def test_a_file_with_anything_else_keeps_every_byte(self):
         told = (
@@ -193,6 +196,20 @@ class GlobalFile(unittest.TestCase):
             global_claude_md.retire(self.md)
         self.assertEqual(self.md.read_bytes(), b"typed just now")
 
+    def test_what_an_open_program_writes_after_the_check_is_kept(self):
+        real = os.rename
+
+        def written_later(src, dst):
+            real(src, dst)
+            self.moved = Path(dst)
+
+        self.md.write_text(MARKED, encoding="utf-8")
+        with mock.patch.object(global_claude_md.os, "rename", written_later):
+            global_claude_md.retire(self.md)
+        with open(self.moved, "ab") as f:  # where a handle opened before the move writes to
+            f.write(b"my note")
+        self.assertIn(b"my note", self._others()[0])
+
     def test_eight_installs_at_once(self):
         # Windows may refuse a move while another install reads the file; the
         # next install then does it. Text of the user's is never at stake here.
@@ -215,7 +232,7 @@ class GlobalFile(unittest.TestCase):
             global_claude_md.retire(self.md)
             self.assertEqual(odd, [])
             self.assertEqual(self.md.exists(), not gone)
-            self.assertEqual(self._others(), [])
+            self.assertEqual(self._others(), [MARKED.encode("utf-8")])
         self.assertEqual(self.md.read_bytes(), text.encode("utf-8"))
 
 
