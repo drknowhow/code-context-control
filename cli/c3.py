@@ -5156,56 +5156,6 @@ def _uninstall_mcp_all(project_path: str, include_global: bool = True):
                 pass
 
 
-# First line of the block C3 wrote into ~/.claude/CLAUDE.md up to 2.164, before
-# it had markers. Only used to find that block and take it out.
-_GLOBAL_CLAUDE_MD_MARKER = "# C3 - Global Enforcement"
-
-
-def _retire_global_claude_md() -> None:
-    """Take C3's block out of ~/.claude/CLAUDE.md.
-
-    Up to 2.164 C3 kept a copy of its rules there. The MCP server sends them
-    now, in the projects where C3 runs, so the copy only cost tokens in every
-    session of every project. The user's own text stays; a file that held
-    nothing but the block is deleted, because C3 created it.
-
-    Every install-mcp calls this, and the hub's batch update runs several
-    installs at once: a changed file is replaced atomically, and a file another
-    run has already removed is no error.
-    """
-    from services.atomic_json import write_text_atomic
-    from services.claude_md import C3_BLOCK_BEGIN, C3_BLOCK_END, strip_c3_block
-
-    global_md = Path.home() / ".claude" / "CLAUDE.md"
-    try:
-        existing = global_md.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        return
-
-    if C3_BLOCK_BEGIN in existing or C3_BLOCK_END in existing:
-        remainder = strip_c3_block(existing)
-        if remainder is None:
-            print(f"Warning: {global_md} has a C3 block with damaged markers; remove it by hand.")
-            return
-    elif existing.startswith(_GLOBAL_CLAUDE_MD_MARKER) or f"\n{_GLOBAL_CLAUDE_MD_MARKER}" in existing:
-        # Marker-less block: from its heading to the next top-level heading.
-        # C3's text has exactly one H1, so the next one is the user's.
-        start = 0 if existing.startswith(_GLOBAL_CLAUDE_MD_MARKER) else existing.index(f"\n{_GLOBAL_CLAUDE_MD_MARKER}") + 1
-        following = re.search(r"^# ", existing[start + len(_GLOBAL_CLAUDE_MD_MARKER):], re.MULTILINE)
-        end = start + len(_GLOBAL_CLAUDE_MD_MARKER) + following.start() if following else len(existing)
-        parts = [p for p in (existing[:start].rstrip(), existing[end:].strip()) if p]
-        remainder = "\n\n".join(parts) + "\n" if parts else ""
-    else:
-        return
-
-    if remainder.strip():
-        write_text_atomic(global_md, remainder.rstrip() + "\n")
-        print(f"Updated {global_md}  (removed C3's old rules; the MCP server sends them now)")
-    else:
-        global_md.unlink(missing_ok=True)
-        print(f"Deleted {global_md}  (it held only C3's old rules; the MCP server sends them now)")
-
-
 def _instruction_documents_for_project() -> list[tuple[str, str]]:
     """Return every project-local instruction document C3 has ever managed.
 
@@ -5968,12 +5918,15 @@ def cmd_install_mcp(args):
 
     _sync_project_instruction_docs(str(target), sm)
 
-    # ── Rules C3 used to keep in the user's global CLAUDE.md ────
     if profile.name == "claude-code":
+        from services.global_claude_md import retire
+        global_md = Path.home() / ".claude" / "CLAUDE.md"
         try:
-            _retire_global_claude_md()
-        except Exception as e:
-            print(f"Warning: Could not update global CLAUDE.md: {e}")
+            said = retire(global_md)
+        except (OSError, UnicodeError) as e:
+            said = f"Warning: could not take C3's old rules out of {global_md}: {e}"
+        if said:
+            print(said)
 
     # ── Default Access Guard rules (first run only) ─────────────
     from services import access_guard
