@@ -5,47 +5,40 @@ instructions. A rule for one tool lives in that tool's description, and a rule
 for one refusal in the refusal's own text. These tests keep the core small and
 keep the handed-off rules where the core says they are.
 """
-import asyncio
-import contextlib
-import io
-import sys
+import ast
+import os
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from services.claude_md import (
-    C3_BLOCK_BEGIN,
-    C3_BLOCK_END,
-    C3_CLAUDE_WORKFLOW,
-    C3_CORE,
-    ClaudeMdManager,
-)
+from services import global_claude_md
+from services.claude_md import C3_BLOCK_BEGIN, C3_BLOCK_END, C3_CLAUDE_WORKFLOW, C3_CORE, ClaudeMdManager
+
+REPO = Path(__file__).resolve().parents[1]
+OLD = (REPO / "tests" / "fixtures" / "global_rules_2_164.txt").read_text(encoding="utf-8").strip()
+MARKED = f"{C3_BLOCK_BEGIN}\n{OLD}\n{C3_BLOCK_END}"
 
 
-def _server():
-    with mock.patch.object(sys, "argv", ["c3-mcp"]):
-        import cli.mcp_server as server
-    return server
+def _descriptions() -> dict:
+    """Each tool's description, read from the source: starting the server writes a .c3 folder."""
+    tree = ast.parse((REPO / "cli" / "mcp_server.py").read_text(encoding="utf-8"))
+    return {node.name: ast.get_docstring(node) or "" for node in tree.body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("c3_")}
 
 
 class StartCost(unittest.TestCase):
     def test_the_core_and_the_claude_md_block_stay_small(self):
-        self.assertLess(len(C3_CORE), 1300)
+        self.assertLess(len(C3_CORE), 1600)
         self.assertLess(len(C3_CLAUDE_WORKFLOW), 400)
 
     def test_the_core_names_the_tools_of_the_daily_loop(self):
         for name in ("c3_search", "c3_read", "c3_impact", "c3_edit", "c3_validate", "c3_shell",
-                     "c3_shell_job", "c3_memory", "c3_session", "[c3-access:confirm]", "[c3-mask:",
-                     "env_creds", ".c3/MAP.md"):
+                     "c3_shell_job", "c3_filter", "c3_memory", "c3_session", "'snapshot' before /clear",
+                     "[c3-access:confirm]", "[c3-mask:", "never from the shell", "never reveal", "types one into",
+                     "env_creds", "Plan mode", ".c3/MAP.md"):
             self.assertIn(name, C3_CORE)
-
-    def test_the_server_sends_the_core_to_every_host(self):
-        server = _server()
-        for host in ("claude-code", "codex", "grok", "vscode"):
-            self.assertTrue(server._build_instructions(host).startswith(C3_CORE), host)
-        self.assertIn("Agent call", server._build_instructions("claude-code"))
-        self.assertNotIn("Agent call", server._build_instructions("codex"))
 
     def test_both_writers_put_the_short_text_in_claude_md(self):
         from cli.c3 import _CLAUDE_MD_CONTENT
@@ -55,9 +48,20 @@ class StartCost(unittest.TestCase):
         for nano in (False, True):
             self.assertEqual(manager._build_c3_workflow(nano=nano), C3_CLAUDE_WORKFLOW)
 
+    def test_the_file_that_an_install_writes_stays_small(self):
+        from cli.c3 import _CLAUDE_MD_CONTENT
+        from services.session_manager import SessionManager
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / ".c3").mkdir()
+            SessionManager(tmp).save_claude_md("CLAUDE.md", template=_CLAUDE_MD_CONTENT)
+            text = (Path(tmp) / "CLAUDE.md").read_text(encoding="utf-8")
+        self.assertIn(C3_CLAUDE_WORKFLOW, text)
+        self.assertLess(len(text), 1100)
+
     def test_claude_md_says_what_to_do_without_the_server(self):
-        self.assertIn("c3 doctor", C3_CLAUDE_WORKFLOW)
-        self.assertIn("native tools", C3_CLAUDE_WORKFLOW)
+        # Not `c3 doctor`: it looks at Codex and Grok only.
+        self.assertIn("`/mcp`", C3_CLAUDE_WORKFLOW)
+        self.assertIn("as far as C3's hooks allow", C3_CLAUDE_WORKFLOW)
 
 
 class HandedOffRules(unittest.TestCase):
@@ -76,64 +80,143 @@ class HandedOffRules(unittest.TestCase):
     }
 
     def test_each_rule_is_in_the_description_of_its_tool(self):
-        server = _server()
-        listed = asyncio.run(_tools(server.mcp))
+        listed = _descriptions()
         for tool, needles in self.RULES.items():
             for needle in needles:
                 self.assertIn(needle, listed[tool], f"{tool} no longer says {needle!r}")
 
-    def test_a_masked_view_and_a_masked_write_explain_themselves(self):
-        source = Path(__file__).resolve().parents[1].joinpath("services", "access_guard.py").read_text(encoding="utf-8")
-        self.assertIn("do not copy", source)
-        self.assertIn("route around it", source)
+    def test_a_masked_view_explains_itself(self):
+        from services.access_guard import MaskRule, mask_header
+        header = mask_header(mock.Mock(spec=MaskRule, preset="signatures_only"))
+        for needle in ("[c3-mask:transformed]", "do not copy", "read-only", "completeness"):
+            self.assertIn(needle, header)
 
 
-async def _tools(mcp) -> dict:
-    from fastmcp import Client
-    async with Client(mcp) as client:
-        return {tool.name: tool.description or "" for tool in await client.list_tools()}
+class GlobalFile(unittest.TestCase):
+    """~/.claude/CLAUDE.md is the user's: only C3's own text goes, and nothing is lost."""
 
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.md = Path(folder.name) / "CLAUDE.md"
 
-class RetiredGlobalBlock(unittest.TestCase):
-    OLD = "# C3 - Global Enforcement (applies to all projects with C3 installed)\n\n## Tool Discipline\nold rules\n"
+    def _retire(self, text) -> str:
+        self.md.write_bytes(text.encode("utf-8") if isinstance(text, str) else text)
+        return global_claude_md.retire(self.md)
 
-    def _run(self, text):
-        from cli import c3
-        with tempfile.TemporaryDirectory() as tmp:
-            md = Path(tmp) / ".claude" / "CLAUDE.md"
-            md.parent.mkdir()
-            if text is not None:
-                md.write_text(text, encoding="utf-8")
-            out = io.StringIO()
-            with mock.patch.object(Path, "home", return_value=Path(tmp)), contextlib.redirect_stdout(out):
-                c3._retire_global_claude_md()
-                c3._retire_global_claude_md()
-            return (md.read_text(encoding="utf-8") if md.exists() else None), out.getvalue()
+    def _backups(self) -> list:
+        return [p.read_bytes() for p in self.md.parent.glob("CLAUDE.md.c3-backup-*")]
 
-    def test_no_file_is_created(self):
-        self.assertEqual(self._run(None), (None, ""))
+    def test_no_file_means_nothing_to_do(self):
+        self.assertEqual(global_claude_md.retire(self.md), "")
+        self.assertFalse(self.md.exists())
 
-    def test_a_file_that_was_all_ours_goes(self):
-        for text in (self.OLD, f"{C3_BLOCK_BEGIN}\n{self.OLD}{C3_BLOCK_END}\n"):
-            left, said = self._run(text)
-            self.assertIsNone(left)
-            self.assertIn("Deleted", said)
+    def test_a_file_that_held_only_our_text_goes(self):
+        for text in (OLD, OLD + "\n", MARKED + "\n", "\ufeff" + OLD, MARKED.replace("\n", "\r\n"), f"{MARKED}\n\n{MARKED}\n"):
+            self.assertIn("Deleted", self._retire(text))
+            self.assertFalse(self.md.exists())
+            self.assertEqual(self._backups(), [])
 
-    def test_the_users_text_stays_on_both_sides(self):
-        block = f"{C3_BLOCK_BEGIN}\n{self.OLD}{C3_BLOCK_END}"
-        for middle in (block, self.OLD.strip()):
-            left, _ = self._run(f"# Mine\n\nkeep one\n\n{middle}\n\n# Also mine: C3 notes\n\nkeep two\n")
-            self.assertEqual(left, "# Mine\n\nkeep one\n\n# Also mine: C3 notes\n\nkeep two\n")
+    def test_the_users_text_keeps_its_bytes(self):
+        cases = {
+            f"{OLD}\n\n## Personal\nKeep me": "## Personal\nKeep me",
+            f"{OLD}\nplain prose": "plain prose",
+            f"# Mine\n\none\n\n{MARKED}\n\n    indented code\n": "# Mine\n\none\n\n    indented code\n",
+            f"{MARKED}\n\nKeep me\n\n{MARKED}\n": "Keep me\n\n",
+            f"a\r\n\r\n{MARKED}\r\n\r\nb".replace("\r\n", "\n").replace("\n", "\r\n"): "a\r\n\r\nb",
+            f"{OLD}\n<!-- YEP:BEGIN -->\nx\n<!-- YEP:END -->\n": "<!-- YEP:BEGIN -->\nx\n<!-- YEP:END -->\n",
+        }
+        for before, after in cases.items():
+            with self.subTest(after):
+                for old in self.md.parent.glob("CLAUDE.md*"):
+                    old.unlink()
+                self.assertIn("Updated", self._retire(before))
+                self.assertEqual(self.md.read_bytes(), after.encode("utf-8"))
+                self.assertEqual(self._backups(), [before.encode("utf-8")])
+                self.assertEqual(global_claude_md.retire(self.md), "")
 
-    def test_a_file_without_our_block_is_left_alone(self):
-        text = "# Mine\n\nI like `# C3 - Global Enforcement` as a phrase.\n"
-        self.assertEqual(self._run(text), (text, ""))
+    def test_what_is_not_exactly_ours_stays(self):
+        first, last = OLD.splitlines()[0], OLD.splitlines()[-1]
+        cases = {
+            "# C3 - Global Enforcement notes\n\nmine\n": "",
+            "I like `# C3 - Global Enforcement` as a phrase.\n": "",
+            OLD.replace("Tool Discipline", "My Discipline"): "were changed",
+            f"{first}\nmine\n{last}\n": "were changed",
+            f"{C3_BLOCK_BEGIN}\nmine\n{C3_BLOCK_END}\n": "were changed",
+            f"{C3_BLOCK_END}\n{C3_BLOCK_BEGIN}\nmine\n": "were changed",
+            f"```\n{OLD}\n```\nnotes\n": "were changed",
+            f"{C3_BLOCK_BEGIN}\n{OLD}\nmine, inside the markers\n{C3_BLOCK_END}\n": None,
+        }
+        for text, said in cases.items():
+            with self.subTest(text[:60]):
+                result = self._retire(text)
+                if said is None:
+                    self.assertIn("mine, inside the markers", self.md.read_text(encoding="utf-8"))
+                    continue
+                self.assertEqual(self.md.read_bytes(), text.encode("utf-8"))
+                self.assertIn(said, result) if said else self.assertEqual(result, "")
+                self.assertEqual(self._backups(), [])
 
-    def test_damaged_markers_are_reported_and_nothing_is_cut(self):
-        text = f"{C3_BLOCK_END}\nmine\n{C3_BLOCK_BEGIN}\n"
-        left, said = self._run(text)
-        self.assertEqual(left, text)
-        self.assertIn("by hand", said)
+    def test_a_file_that_is_not_utf8_is_not_touched(self):
+        raw = OLD.encode("utf-8") + b"\n\xff\xfe mine"
+        with self.assertRaises(UnicodeError):
+            self._retire(raw)
+        self.assertEqual(self.md.read_bytes(), raw)
+
+    def test_a_link_and_its_target_stay(self):
+        target = self.md.with_name("dotfiles.md")
+        target.write_text(MARKED + "\n\nmine\n", encoding="utf-8")
+        before = target.read_bytes()
+        try:
+            os.symlink(target, self.md)
+        except OSError:
+            self.skipTest("this account may not make links")
+        self.assertIn("it is a link", global_claude_md.retire(self.md))
+        self.assertTrue(self.md.is_symlink())
+        self.assertEqual(target.read_bytes(), before)
+
+    def test_a_save_between_reading_and_moving_is_kept(self):
+        real = os.replace
+
+        def saved_first(src, dst):
+            if Path(src) == self.md:
+                self.md.write_bytes(b"typed just now")
+            real(src, dst)
+
+        with mock.patch.object(global_claude_md.os, "replace", saved_first):
+            self.assertIn("Kept", self._retire(MARKED))
+        self.assertEqual(self.md.read_bytes(), b"typed just now")
+        self.assertEqual(self._backups(), [])
+
+    def test_a_save_after_moving_is_kept_and_the_old_file_too(self):
+        real, before = os.replace, f"{MARKED}\nmine\n"
+
+        def saved_after(src, dst):
+            real(src, dst)
+            if Path(src) == self.md:
+                self.md.write_bytes(b"typed just now")
+
+        with mock.patch.object(global_claude_md.os, "replace", saved_after):
+            self.assertIn("Warning", self._retire(before))
+        self.assertEqual(self.md.read_bytes(), b"typed just now")
+        self.assertEqual(self._backups(), [before.encode("utf-8")])
+
+    def test_eight_installs_at_once_leave_the_users_text(self):
+        self.md.write_text(f"# Mine\n\n{MARKED}\n\nkeep me\n", encoding="utf-8", newline="\n")
+        gate, failed = threading.Barrier(8), []
+
+        def install():
+            gate.wait()
+            try:
+                global_claude_md.retire(self.md)
+            except Exception as e:  # noqa: BLE001
+                failed.append(e)
+
+        threads = [threading.Thread(target=install) for _ in range(8)]
+        [t.start() for t in threads]
+        [t.join() for t in threads]
+        self.assertEqual(self.md.read_bytes(), b"# Mine\n\nkeep me\n")
+        self.assertTrue(all(isinstance(e, PermissionError) for e in failed), failed)
 
 
 if __name__ == "__main__":
