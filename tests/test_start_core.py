@@ -93,130 +93,130 @@ class HandedOffRules(unittest.TestCase):
 
 
 class GlobalFile(unittest.TestCase):
-    """~/.claude/CLAUDE.md is the user's: only C3's own text goes, and nothing is lost."""
+    """~/.claude/CLAUDE.md is the user's: C3 deletes it when all of it is C3's, and never edits it."""
 
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.md = Path(folder.name) / "CLAUDE.md"
 
-    def _retire(self, text) -> str:
-        self.md.write_bytes(text.encode("utf-8") if isinstance(text, str) else text)
-        return global_claude_md.retire(self.md)
-
-    def _backups(self) -> list:
-        return [p.read_bytes() for p in self.md.parent.glob("CLAUDE.md.c3-backup-*")]
+    def _others(self) -> list:
+        return [p.read_bytes() for p in self.md.parent.iterdir() if p != self.md]
 
     def test_no_file_means_nothing_to_do(self):
         self.assertEqual(global_claude_md.retire(self.md), "")
         self.assertFalse(self.md.exists())
 
-    def test_a_file_that_held_only_our_text_goes(self):
-        for text in (OLD, OLD + "\n", MARKED + "\n", "\ufeff" + OLD, MARKED.replace("\n", "\r\n"), f"{MARKED}\n\n{MARKED}\n"):
-            self.assertIn("Deleted", self._retire(text))
-            self.assertFalse(self.md.exists())
-            self.assertEqual(self._backups(), [])
+    def test_a_file_that_is_all_ours_goes(self):
+        for text in (OLD, OLD + "\n", MARKED + "\n", "\ufeff" + OLD, (MARKED + "\n").replace("\n", "\r\n")):
+            self.md.write_bytes(text.encode("utf-8"))
+            self.assertIn("Deleted", global_claude_md.retire(self.md))
+            self.assertEqual(list(self.md.parent.iterdir()), [])
 
-    def test_the_users_text_keeps_its_bytes(self):
-        cases = {
-            f"{OLD}\n\n## Personal\nKeep me": "## Personal\nKeep me",
-            f"{OLD}\nplain prose": "plain prose",
-            f"# Mine\n\none\n\n{MARKED}\n\n    indented code\n": "# Mine\n\none\n\n    indented code\n",
-            f"{MARKED}\n\nKeep me\n\n{MARKED}\n": "Keep me\n\n",
-            f"a\r\n\r\n{MARKED}\r\n\r\nb".replace("\r\n", "\n").replace("\n", "\r\n"): "a\r\n\r\nb",
-            f"{OLD}\n<!-- YEP:BEGIN -->\nx\n<!-- YEP:END -->\n": "<!-- YEP:BEGIN -->\nx\n<!-- YEP:END -->\n",
-        }
-        for before, after in cases.items():
-            with self.subTest(after):
-                for old in self.md.parent.glob("CLAUDE.md*"):
-                    old.unlink()
-                self.assertIn("Updated", self._retire(before))
-                self.assertEqual(self.md.read_bytes(), after.encode("utf-8"))
-                self.assertEqual(self._backups(), [before.encode("utf-8")])
-                self.assertEqual(global_claude_md.retire(self.md), "")
-
-    def test_what_is_not_exactly_ours_stays(self):
-        first, last = OLD.splitlines()[0], OLD.splitlines()[-1]
-        cases = {
-            "# C3 - Global Enforcement notes\n\nmine\n": "",
-            "I like `# C3 - Global Enforcement` as a phrase.\n": "",
-            OLD.replace("Tool Discipline", "My Discipline"): "were changed",
-            f"{first}\nmine\n{last}\n": "were changed",
-            f"{C3_BLOCK_BEGIN}\nmine\n{C3_BLOCK_END}\n": "were changed",
-            f"{C3_BLOCK_END}\n{C3_BLOCK_BEGIN}\nmine\n": "were changed",
-            f"```\n{OLD}\n```\nnotes\n": "were changed",
-            f"{C3_BLOCK_BEGIN}\n{OLD}\nmine, inside the markers\n{C3_BLOCK_END}\n": None,
-        }
-        for text, said in cases.items():
-            with self.subTest(text[:60]):
-                result = self._retire(text)
-                if said is None:
-                    self.assertIn("mine, inside the markers", self.md.read_text(encoding="utf-8"))
-                    continue
+    def test_a_file_with_anything_else_keeps_every_byte(self):
+        told = (
+            f"{OLD}\n\n## Personal\nKeep me",
+            f"# Mine\n\n{MARKED}\n\n    indented\n",
+            f"{MARKED}\n\nKeep me\n\n{MARKED}\n",
+            f"{MARKED}\n{MARKED}\n",
+            f"~~~~\n~~~\n{OLD}\n~~~~\n",
+            f"{C3_BLOCK_BEGIN}\n{OLD}\nmine, inside the markers\n{C3_BLOCK_END}\n",
+            OLD.replace("Tool Discipline", "My Discipline"),
+            OLD.replace("\n## Tool", "\n\ufeff## Tool"),
+            f"\ufeff{OLD}\n   \nmine\n",
+        )
+        not_ours = ("# C3 - Global Enforcement notes\n\nmine\n", "I like `# C3 - Global Enforcement`.\n", "")
+        for text in told + not_ours:
+            with self.subTest(text[:50]):
+                self.md.write_bytes(text.encode("utf-8"))
+                said = global_claude_md.retire(self.md)
+                self.assertEqual(said[:5], "Note:" if text in told else "")
                 self.assertEqual(self.md.read_bytes(), text.encode("utf-8"))
-                self.assertIn(said, result) if said else self.assertEqual(result, "")
-                self.assertEqual(self._backups(), [])
+                self.assertEqual(self._others(), [])
 
     def test_a_file_that_is_not_utf8_is_not_touched(self):
         raw = OLD.encode("utf-8") + b"\n\xff\xfe mine"
+        self.md.write_bytes(raw)
         with self.assertRaises(UnicodeError):
-            self._retire(raw)
+            global_claude_md.retire(self.md)
         self.assertEqual(self.md.read_bytes(), raw)
 
     def test_a_link_and_its_target_stay(self):
         target = self.md.with_name("dotfiles.md")
-        target.write_text(MARKED + "\n\nmine\n", encoding="utf-8")
-        before = target.read_bytes()
-        try:
-            os.symlink(target, self.md)
-        except OSError:
-            self.skipTest("this account may not make links")
-        self.assertIn("it is a link", global_claude_md.retire(self.md))
-        self.assertTrue(self.md.is_symlink())
-        self.assertEqual(target.read_bytes(), before)
+        for link in (os.symlink, os.link):
+            with self.subTest(link.__name__):
+                self.md.unlink(missing_ok=True)
+                target.write_text(MARKED, encoding="utf-8")
+                try:
+                    link(target, self.md)
+                except OSError:
+                    self.skipTest("this account may not make links")
+                self.assertIn("Note:", global_claude_md.retire(self.md))
+                self.assertEqual(self.md.read_bytes(), target.read_bytes())
 
-    def test_a_save_between_reading_and_moving_is_kept(self):
-        real = os.replace
+    def test_a_save_just_before_the_move_is_put_back(self):
+        real = os.rename
 
         def saved_first(src, dst):
-            if Path(src) == self.md:
-                self.md.write_bytes(b"typed just now")
+            self.md.write_bytes(b"typed just now")
             real(src, dst)
 
-        with mock.patch.object(global_claude_md.os, "replace", saved_first):
-            self.assertIn("Kept", self._retire(MARKED))
+        self.md.write_text(MARKED, encoding="utf-8")
+        with mock.patch.object(global_claude_md.os, "rename", saved_first):
+            global_claude_md.retire(self.md)
         self.assertEqual(self.md.read_bytes(), b"typed just now")
-        self.assertEqual(self._backups(), [])
+        self.assertEqual(self._others(), [])
 
-    def test_a_save_after_moving_is_kept_and_the_old_file_too(self):
-        real, before = os.replace, f"{MARKED}\nmine\n"
+    def test_two_saves_around_the_move_are_both_kept(self):
+        real = os.rename
+
+        def saved_twice(src, dst):
+            self.md.write_bytes(b"first")
+            real(src, dst)
+            self.md.write_bytes(b"second")
+
+        self.md.write_text(MARKED, encoding="utf-8")
+        with mock.patch.object(global_claude_md.os, "rename", saved_twice):
+            self.assertIn("Warning", global_claude_md.retire(self.md))
+        self.assertEqual(self.md.read_bytes(), b"second")
+        self.assertEqual(self._others(), [b"first"])
+
+    def test_a_save_after_the_move_is_kept(self):
+        real = os.rename
 
         def saved_after(src, dst):
             real(src, dst)
-            if Path(src) == self.md:
-                self.md.write_bytes(b"typed just now")
+            self.md.write_bytes(b"typed just now")
 
-        with mock.patch.object(global_claude_md.os, "replace", saved_after):
-            self.assertIn("Warning", self._retire(before))
+        self.md.write_text(MARKED, encoding="utf-8")
+        with mock.patch.object(global_claude_md.os, "rename", saved_after):
+            global_claude_md.retire(self.md)
         self.assertEqual(self.md.read_bytes(), b"typed just now")
-        self.assertEqual(self._backups(), [before.encode("utf-8")])
 
-    def test_eight_installs_at_once_leave_the_users_text(self):
-        self.md.write_text(f"# Mine\n\n{MARKED}\n\nkeep me\n", encoding="utf-8", newline="\n")
-        gate, failed = threading.Barrier(8), []
+    def test_eight_installs_at_once(self):
+        # Windows may refuse a move while another install reads the file; the
+        # next install then does it. Text of the user's is never at stake here.
+        for text, gone in ((MARKED, True), (f"{MARKED}\n\nkeep me\n", False)):
+            self.md.write_bytes(text.encode("utf-8"))
+            gate, odd = threading.Barrier(8), []
 
-        def install():
-            gate.wait()
-            try:
-                global_claude_md.retire(self.md)
-            except Exception as e:  # noqa: BLE001
-                failed.append(e)
+            def install():
+                gate.wait()
+                try:
+                    global_claude_md.retire(self.md)
+                except PermissionError:
+                    pass
+                except Exception as e:  # noqa: BLE001
+                    odd.append(e)
 
-        threads = [threading.Thread(target=install) for _ in range(8)]
-        [t.start() for t in threads]
-        [t.join() for t in threads]
-        self.assertEqual(self.md.read_bytes(), b"# Mine\n\nkeep me\n")
-        self.assertTrue(all(isinstance(e, PermissionError) for e in failed), failed)
+            threads = [threading.Thread(target=install) for _ in range(8)]
+            [t.start() for t in threads]
+            [t.join() for t in threads]
+            global_claude_md.retire(self.md)
+            self.assertEqual(odd, [])
+            self.assertEqual(self.md.exists(), not gone)
+            self.assertEqual(self._others(), [])
+        self.assertEqual(self.md.read_bytes(), text.encode("utf-8"))
 
 
 if __name__ == "__main__":
