@@ -96,7 +96,7 @@ console = Console() if HAS_RICH else None
 # Config
 CONFIG_DIR = ".c3"
 CONFIG_FILE = ".c3/config.json"
-__version__ = "2.165.0"
+__version__ = "2.165.1"
 
 # The PreToolUse matcher for native subagent calls (installer and hub migration).
 AGENT_MATCHER = "Agent|Task"
@@ -9550,6 +9550,43 @@ def _is_editable_install(package: str = "code-context-control") -> bool:
     return False
 
 
+def _package_files_in_use(package: str = "code-context-control") -> list[Path]:
+    """Installed files of `package` that Windows won't let pip move; empty elsewhere."""
+    dist = _installed_distribution(package)
+    if os.name != "nt" or dist is None:
+        return []
+    paths = {Path(dist.locate_file(f)).resolve() for f in dist.files or []}
+    # pip removes these too, whether or not its list of files has them.
+    from importlib.util import cache_from_source
+    for source in [path for path in paths if path.suffix == ".py"]:
+        paths |= {source.with_suffix(".pyc"), source.with_suffix(".pyo"), Path(cache_from_source(source))}
+    if not any(path.suffix == ".exe" for path in paths):
+        import sysconfig
+        scripts = Path(sysconfig.get_path("scripts"))
+        paths |= {(scripts / f"{e.name}.exe").resolve() for e in dist.entry_points}
+    in_use = []
+    for path in sorted(paths):
+        try:
+            os.rename(path, path)  # changes nothing, but needs the same access as a move
+        except OSError as e:
+            if e.winerror == 32:  # ERROR_SHARING_VIOLATION
+                in_use.append(path)
+    return in_use
+
+
+def _temp_dir_for_pip(package: str = "code-context-control") -> str | None:
+    """A new temp folder on the package's drive, or None when the usual one is on it.
+
+    pip moves the old launchers to its temp folder. Windows can move a running
+    one, such as the c3.exe that runs the upgrade, only within its drive.
+    """
+    import tempfile
+    site = Path(_installed_distribution(package).locate_file("")).resolve()
+    if os.name != "nt" or site.drive.lower() == Path(tempfile.gettempdir()).resolve().drive.lower():
+        return None
+    return tempfile.mkdtemp(prefix="c3-upgrade-", dir=site.parent)
+
+
 def cmd_upgrade(args):
     """Upgrade C3 to the latest PyPI release (or just check with --check)."""
     current = __version__
@@ -9574,13 +9611,28 @@ def cmd_upgrade(args):
         print("  Update with:  git pull")
         return
 
+    # pip deletes the old files before it reaches a locked one, and doesn't put
+    # them back. Every C3 hook then fails, which blocks the agents' tool calls.
+    in_use = _package_files_in_use()
+    if in_use:
+        print("  C3 is in use, so nothing was changed. Open files:")
+        for path in in_use:
+            print(f"    {path}")
+        print("  Close the agent sessions and apps that use C3, then run  c3 upgrade  again.")
+        sys.exit(1)
+
     print("  Upgrading via pip (this may take a minute)...")
     cmd = [sys.executable, "-m", "pip", "install", "-U", "code-context-control[tui]"]
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True)
+        temp_dir = _temp_dir_for_pip()
+        env = {**os.environ, "TMPDIR": temp_dir} if temp_dir else None
+        result = subprocess.run(cmd, capture_output=True, text=True, env=env)
     except Exception as e:
         print(f"  Upgrade failed to launch pip: {e}")
         sys.exit(1)
+    if temp_dir:
+        import shutil
+        shutil.rmtree(temp_dir, ignore_errors=True)
     if result.returncode != 0:
         print("  pip upgrade failed:")
         print((result.stderr or result.stdout or "").strip()[-1000:])
