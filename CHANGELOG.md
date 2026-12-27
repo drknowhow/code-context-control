@@ -4,7 +4,7 @@ All notable changes to Code Context Control (C3) are documented here.
 The format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [2.158.6] - 2026-10-28
+## [2.165.2] - 2026-12-26
 
 ### Fixed — an approved hold is honoured after the session's cwd moves
 
@@ -22,6 +22,356 @@ holds it, while that project still allows the layer. The reach is unchanged:
 one use, one path, one session; rule-scoped grants do not travel; a confirm
 approval elsewhere never answers a deny rule here. The `consumed` audit line
 names the asking project in `evaluated_in`.
+## [2.165.1] - 2026-12-26
+
+### Fixed
+
+- `c3 upgrade` on Windows refuses to start while a program holds one of C3's
+  files open, as every running `c3-mcp.exe` does. pip can't move such a file,
+  and by the time it stopped there it had removed part of the package. Every
+  C3 hook then failed, which blocked tool calls in all open sessions.
+  `c3 upgrade` now looks for such files first, names them and changes nothing.
+  It can't stop a session that starts while pip runs. `pip install -U` and `pipx upgrade` don't have this check: close
+  your sessions before you run them.
+- `c3 upgrade` works on Windows when the temp folder is on another drive than
+  Python. It failed in the same way there, even with nothing else running.
+
+## [2.165.0] - 2026-12-26
+
+### Changed — C3's rules load once, and take about 0.4k tokens instead of 7.6k
+
+- A Claude Code session used to start with C3's rules three times: in the
+  project's `CLAUDE.md`, in `~/.claude/CLAUDE.md` and in the MCP server's
+  instructions. They were paid for again after every compaction and in every
+  subagent. The MCP server now sends one short core (`C3_CORE`), so the rules
+  load where C3 runs and nowhere else.
+- The block in `CLAUDE.md` is now two lines and the pointer to the repo map.
+- `c3 install-mcp` for Claude Code renames `~/.claude/CLAUDE.md` to
+  `CLAUDE.md.c3-old-...` when all of it is a text that C3 is known to have
+  written. It no longer edits that file, and never deletes it: when there is
+  anything else in it, or it is a link, C3 says so and leaves it to you. An
+  older C3 on the same machine writes its block back when it installs.
+- Rules for one tool (CI verdicts, credentials, Jira, sub-projects and so on)
+  are in that tool's description, which loads when the tool does. Holds, masked
+  views and blocked edits explain themselves when they happen, as before.
+- The old text said that hooks block native reads. By default they only advise
+  on reads and block native edits; the new text no longer claims otherwise.
+- `AGENTS.md` and `copilot-instructions.md` are unchanged.
+- Run `c3 install-mcp` in a project to get the short block. The optional
+  proxy mode hides many tools, and their descriptions with them, as it did
+  before; the default direct mode shows them all.
+
+## [2.164.3] - 2026-12-21
+
+### Fixed
+
+- `c3_read` and `c3_search` now advertise the MCP `readOnlyHint` so clients
+  can recognize these operations during unattended reviews. Access Guard
+  still applies. Shell, editing and mixed-purpose tools keep their existing
+  approval behavior.
+- C3 now requires FastMCP 2.2.7 or later for tool annotations.
+
+## [2.164.2] - 2026-12-12
+
+### Fixed — Claude Code no longer warns about C3's allow rules at startup
+
+- Permission tiers now allow `Read`, `Glob`, `Grep`, `Write`, `Edit` and
+  `NotebookEdit` by bare name. Current Claude Code reads the old `Tool(*)`
+  form as "working directories only" and warned once per rule.
+- The bare name allows every path, as `Tool(*)` did in older Claude Code. In
+  the `read-only`, `standard` and `permissive` tiers, reads outside the working
+  directories no longer prompt; in `standard` and `permissive`, edits there
+  don't either.
+- Deny rules are unchanged: `Tool(*)` still blocks the tool everywhere.
+- Existing projects keep the old rules until the tier is applied again
+  (`c3 permissions <tier>`).
+
+## [2.164.1] - 2026-12-04
+
+### Fixed — minified files no longer multiply in the index and embedding store
+
+- A chunk is a slice of whole lines, so every key of a one-line JSON file
+  carried the whole file: a 12.4 MB file became 480 chunks of 12.4 MB, and
+  one project's `.c3/embeddings` reached 38.8 GB. When a file's chunks hold
+  more than 4x its text (plus 64 KB), the indexer now falls back to a
+  chunker that covers it once, cutting lines over 2,000 characters into
+  4,000-character windows.
+- The embedder stores at most 8,000 characters per chunk (the model reads
+  about 2k tokens) and skips files over 250,000 tokens, which stay in the
+  lexical index.
+- An existing bloated store does not shrink on its own: delete
+  `.c3/embeddings` with the C3 server for that project stopped, and it is
+  rebuilt.
+
+## [2.164.0] - 2026-11-14
+
+### Added — the vault backup is on by default on Windows and repairs itself
+
+The backup from 2.145.0 had to be turned on by hand with a passphrase, and
+restoring was a manual step after every Credential Manager wipe. See
+`docs/integrations.md` → Credential vault → Backup.
+
+- On Windows the first value stored creates `~/.c3/vault_backup.json` with a
+  *device key*: the backup's private key wrapped with DPAPI, no passphrase.
+  Every value that currently resolves is copied. `C3_VAULT_BACKUP=off` opts
+  out.
+- A registered value the keychain no longer holds is restored from the backup
+  the next time it is listed or used (`credential_backup.heal`), under the
+  same rules as `restore`. Automatic restores are logged by name.
+- If the account's own DPAPI key is unusable, the device key is wrapped with
+  the computer's key instead, and `c3 creds backup status` warns about it.
+- `c3 creds backup restore` asks for the passphrase only when the device key
+  cannot open the backup. `c3 creds backup init` (or `passphrase`) adds a
+  passphrase to a backup that has only a device key; a passphrase restore
+  gives a passphrase-only backup a device key.
+- `status` reports `passphrase`, `device` and `device_scheme`.
+
+### Changed
+
+- Restoring a value no longer re-seals it into the backup it came from.
+
+## [2.163.0] - 2026-11-05
+
+### Changed
+
+- `c3 init --force` no longer rebuilds the code index from scratch. When the
+  project was last set up by the same C3 version it re-checks each file and
+  re-indexes only what changed: 0.5s instead of 13-21s on this repository.
+  After an upgrade it still rebuilds. `--rebuild-index` forces a full build.
+- CI runs 5 jobs instead of 12: one lint, JSX and build job, and tests on
+  Linux (Python 3.10 and 3.12), Windows 3.12 and macOS 3.12. The release
+  workflow is 2 jobs, and its PyPI step skips files PyPI already has.
+
+### Fixed
+
+- The retention sweep no longer runs twice when its stamp file's mtime is a
+  few milliseconds ahead of the clock, which failed
+  `test_second_process_skips_a_sweep_another_just_ran` on Windows.
+
+## [2.162.0] - 2026-11-05
+
+### Added
+
+- The phone can start a Remote Control session in any registered project.
+  `POST /api/mobile/sessions/start {project, name?}` opens a terminal on the
+  PC running `claude --remote-control <name>` in that project, so the session
+  shows up in the Claude app and claude.ai/code. The command is fixed and the
+  name is validated before it reaches argv. Advertised as the `sessions_start`
+  capability and switched by `mobile_sessions_start`, which is **off by
+  default** because it opens a window on the PC. See docs/sessions.md.
+## [2.161.0] - 2026-10-30
+
+### Added
+
+- A scheduled run's output can be read while it runs and after it ends.
+  `GET /api/schedules/runs/<run_id>/output?after=&limit=` (and the same path
+  under `/api/mobile/schedules` and `/api/hub/schedules`) returns the stdout
+  lines numbered above `after`, at most `limit` (500, up to 2000) and about
+  1 MiB of text, with `next` to poll from, `total`, `open` while the run is
+  not finished, a `format` hint (`claude-stream`, `codex-json` or `text`) and
+  `source`: the job's spool while it runs, the shell output store once it
+  ends, then the run's archive. A line keeps its number across the three. A
+  line over 256 KiB is cut to 256 KiB and flagged `clipped`. The gateway
+  advertises it as the `schedule_output` capability, switched with
+  `mobile_schedules_enabled`, and answers 404 for a run whose project it
+  does not serve. See docs/scheduled-tasks.md.
+- When a run ends, its stdout is copied to
+  `~/.c3/oracle/schedule_runs/<run_id>.out` and kept as long as the run row
+  (`scheduler_run_retention_days`), not the shell output store's 3 days. The
+  archive keeps the last 8 MiB from a line start; the run records
+  `output_lines` and `output_dropped`. A run that failed, timed out, was
+  cancelled or exited non-zero also records `stderr_tail`, the last 60 lines
+  (at most 8 KiB) of its stderr. Runs record `output_format` at dispatch.
+
+### Changed
+
+- Scheduled Claude runs use `claude -p --output-format stream-json --verbose`
+  instead of `--output-format json`, which printed nothing until the run
+  ended. Cost, tokens, turns and the excerpt come from the stream's last
+  `result` event; a run cut off before it keeps the model's last text as its
+  excerpt.
+- The run sweep deletes a run's `.out` archive and grok `.prompt.txt` with
+  its json; the prompt file was left behind before.
+- `ScheduleStore.get_run` returns None for an id that is not a plain
+  `[A-Za-z0-9_-]` name, so a run id from a URL cannot name a file outside
+  `schedule_runs`.
+
+## [2.160.0] - 2026-10-28
+
+### Changed
+
+- The hub's "Update all projects" and the sub-project update cascade run
+  several projects at once instead of one after another. Each project is
+  still its own `c3 init --force` process. The hub setting "Parallel
+  updates" (`update_workers` in `~/.c3/hub_config.json`, 1-8, default 3)
+  sets how many run together. On four 46-file projects, an update with
+  nothing new to embed took 13.4 s one at a time, 5.6 s with 3 workers and
+  3.2 s with 4. A first build, which embeds every file, went from 44.5 s to
+  30.4 s with 4 workers, because Ollama embeds one request at a time.
+  Cancel lets running projects finish and starts no more. The status
+  endpoints report `in_progress` (every project being updated) and
+  `workers`, and the update dialog marks each running row.
+- A batch update allows each project 600 s, as the cascade already did.
+  It allowed 90 s, so a large project's first embedding build was killed
+  part way and reported as failed.
+- A batch update skips a registered project whose folder no longer exists,
+  and lists it as skipped rather than failed. A path listed twice runs once.
+
+### Fixed
+
+- `install-mcp` (run by every `c3 init --force`) leaves `~/.claude/CLAUDE.md`
+  alone when its C3 block is already current, and replaces the file
+  atomically when it changes. It rewrote the file in place on every run, so
+  two installs running together could read it empty and write back only the
+  C3 block, dropping the user's own text.
+
+## [2.159.2] - 2026-10-28
+
+### Fixed
+
+- A server start checks the code index against the files. The MCP and UI
+  servers loaded the index from SQLite without comparing it with the disk,
+  and the watcher only sees changes made while a server runs, so a file
+  that a git pull or branch switch changed between sessions stayed stale in
+  search until it changed again or the index was rebuilt. Each server now
+  re-checks the index once at start, on a background thread. A file whose
+  mtime matches the stored one is not read, the others are re-chunked only
+  when their content changed, and new and deleted files are added and
+  dropped. A search waits up to 2 s for the check, and stops waiting once
+  the check has found more than 25 files to update. With nothing to update
+  it took about 200 ms on this repository (803 files) and about 480 ms on a
+  2,193-file project. On that project the first check found 13 changed and
+  2 new files that the index had missed, and took 2.0 s.
+- A search first re-indexes the files the watcher saw change since the
+  previous search. Before, an edit reached search only when the staleness
+  agent refreshed the index, which it does once 15 changed files have
+  accumulated. Re-indexing one changed file took 33-140 ms on this
+  repository. More than 25 changed files, as after a branch switch, are
+  re-indexed on a background thread instead, and no search waits for that
+  or for a full build. The watcher now also queues the new name of a
+  renamed file for the index; many editors save by renaming a temporary
+  file over the original.
+- Token counting no longer fails on text that spells a tiktoken special
+  token, such as the end-of-text marker. tiktoken raises on that text by
+  default, so one file quoting the marker made every full build of its
+  project's index fail, and every refresh that re-chunked the file. A c3
+  tool call whose arguments or output contained the marker returned an
+  error, even when, as with `c3_edit`, the change had already been made.
+- A refresh no longer edits the dicts that a running search reads. It
+  builds the new documents and chunks in copies and swaps them in, and a
+  search skips a chunk that disappeared after it was ranked. Before, a
+  search that ran during a refresh could fail with a `KeyError`. Builds and
+  refreshes take turns on one lock.
+
+### Changed
+
+- `c3_search action='exact'` reuses its file walk while the project's
+  watcher runs. Creating, deleting or moving a file or directory outside the
+  pruned directories, or changing the access rules or the root
+  `.gitignore`, makes the next call walk again, and a walk is reused for at
+  most 30 s. When no mask rule, unparseable access config or read-pausing
+  confirm rule exists, the deny rules the walk applied are the whole read
+  check, so the scan reads each file directly instead of running Access
+  Guard on it a second time. Matching files are still checked before they
+  are shown. With a running watcher, the median exact search went from
+  480-510 ms to 121-158 ms on this repository and from 1.65-1.78 s to
+  0.43-0.45 s on the 2,193-file project. Without a watcher it takes
+  270-290 ms and 0.88-0.94 s.
+
+## [2.159.1] - 2026-10-28
+
+### Changed
+
+- The edit-ledger hook reads only the end of the ledger for each entry it
+  logs. To number an entry it read the whole file twice, and when the edited
+  file was not among the last 50 entries it also JSON-parsed every line. It
+  now reads the tail backwards in 64 KB steps, and when the tail has no entry
+  for the file it parses only the lines that contain the file's path as a
+  JSON string. On a copy of an 8.3 MB ledger the PostToolUse hook for an
+  Edit took 143-146 ms before and 86-87 ms after when the file was not in
+  the tail, and 85-87 ms before and 80 ms after when it was. A line that is
+  valid JSON but not an object no longer ends that scan early, which could
+  restart a file's version numbering at v1.
+
+## [2.159.0] - 2026-10-28
+
+### Changed — less memory, CPU and waiting per process and per tool call
+
+Measured on one Windows machine (20 logical cores) that runs 10 MCP servers,
+3 UI servers, the hub and the Oracle. Each before/after pair ran the 2.158.5
+and the 2.159.0 code against the same data.
+
+- C3's own processes run OpenBLAS on one thread. numpy's bundled OpenBLAS
+  starts a worker per core when numpy loads and commits a buffer for each,
+  which added about 600 MB of commit charge and about 20 threads to every
+  MCP and UI server here. `cli/mcp_server.py` and `cli/c3.py` set
+  `OPENBLAS_NUM_THREADS=1` before anything imports numpy, unless the
+  environment already sets it, and commands run through `c3_shell`,
+  `c3_shell_job` and local CI get the user's own setting back. An idle MCP
+  server on a scratch clone of this repository held 1,048 MB committed and
+  108 threads under 2.158.5, and holds 436-457 MB and 83-89 threads under
+  2.159.0. Its median tool calls got faster with the rest of this release:
+  a `c3_read` map from 5.8-6.6 ms to 4.9 ms, a code search from 15 ms to
+  5-6 ms, and an exact search from 1.2-1.3 s to 0.55 s.
+- Access Guard reuses the rules it built while the files they came from are
+  unchanged. Each verdict used to re-read both scopes' `config.json` three
+  times, the leases file and the keyring. A cached build is used only while
+  every file it read has the same stat signature, for at most 5 s (keyring
+  attestations have no file to stat), and never past the next lease expiry.
+  While any of those files is less than 2 s old every verdict rebuilds, and
+  every writer in the process clears the cache. A verdict went from 1.6 ms to
+  0.3 ms: one verdict for each of a project's 2,149 tracked files, which is
+  what an exact search asks for, took 3.5 s and now takes 0.6 s.
+- The PreToolUse hook reads keyring attestations with `CredReadW` through
+  ctypes when keyring itself would read the Windows vault: on Windows, with
+  no backend named in `PYTHON_KEYRING_BACKEND` or keyring's config file, no
+  other installed package registering a keyring backend, and keyring not yet
+  imported. Listing the registered backends takes about 100 ms, so the
+  answer is kept in `~/.c3/cache/keyring_backends.json` against the mtime of
+  every `sys.path` entry. A credential the vault does not hold reads as
+  missing, as it does through keyring, and a ctypes error falls back to
+  keyring. The hook reads attestations whenever a config sets a builtin mode
+  or a lease file exists, and importing keyring for that cost each hook
+  process about 250 ms. The hooks also parse the arguments their commands
+  are written with, without importing `argparse` (about 18 ms on Python
+  3.14), `services.atomic_json` names its
+  temp files with `os.urandom` instead of importing `secrets`, and
+  `inspect`, `traceback`, `shutil` and `core.grok_payload` load only on the
+  paths that use them. Here, where the global config sets one builtin mode,
+  the median PreToolUse call for Read, Edit and Bash went from 258-260 ms to
+  79-83 ms, PostToolUse from 86-98 ms to 61-73 ms, and UserPromptSubmit from
+  84 ms to 52 ms.
+- The edit-ledger enricher parses the ledger once per process and afterwards
+  reads only the lines appended since, so an unchanged ledger costs one
+  `stat`. A ledger that was replaced, truncated or rewritten in place is read
+  again from the start. `validate_pending` drops entries the validation
+  cache never checks and entries whose file is gone instead of retrying them
+  every cycle: five Markdown edits after a Python edit used to keep the
+  Python edit from ever being checked. It checks only edits from the last 24
+  hours, because the checker reads the file as it is now. On a copy of an
+  8.7 MB ledger a cycle took 160-180 ms, every 30 s in every process; the
+  first now takes 83 ms and later ones 0.1 ms.
+- `c3_delegate`'s CLI checks keep each `--version` answer for 24 hours per
+  executable (path, size and mtime) in `~/.c3/cache/cli_versions.json`.
+  `gemini --version` starts Node and took 1.1 s at every MCP server start.
+- The retention sweep deletes file-memory records for paths the index never
+  covers (pruned directories, nested checkouts such as `.claude/worktrees/*`,
+  and paths outside the project) once they have not been rewritten for 7
+  days, at most 5,000 per sweep. On one project these were 45,501 of 47,673
+  records, and its first `list_tracked()` took 3.55 s. Mapping such a file
+  again rebuilds its record. `retention.file_memory_unindexed_keep_days` in
+  `.c3/config.json` sets the age; 0 keeps them.
+- The hub keeps each project's unacknowledged-notification count, open-task
+  count and last activity rows keyed by the source file's stat signature, and
+  resolved paths for 30 s. `GET /api/projects` over 96 projects took
+  270-370 ms (170-280 ms CPU) and takes 125-180 ms (30-60 ms CPU) after the
+  first poll.
+- In the Oracle, a held `/api/mobile/feed?wait=` checks the projects whose
+  feed files and live-heartbeat directory have not changed for 5 minutes
+  every 10 s instead of every second; one waiter over 90 projects made 360
+  `stat` calls a second. `_registered_roots()` is reused for 5 s, and the
+  discovery MCP server's uvicorn loop wakes once a second instead of ten
+  times. These Oracle changes were not measured.
 
 ## [2.158.5] - 2026-10-28
 

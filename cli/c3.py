@@ -45,6 +45,11 @@ from pathlib import Path
 # Add parent to path for imports
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+# Before anything can import numpy: `c3 ui` builds a full runtime.
+from core import blas_threads  # noqa: E402
+
+blas_threads.limit()
+
 from cli.commands.common import CommandDeps
 from cli.commands.common import cmd_claudemd as common_cmd_claudemd
 from cli.commands.common import cmd_compress as common_cmd_compress
@@ -91,7 +96,7 @@ console = Console() if HAS_RICH else None
 # Config
 CONFIG_DIR = ".c3"
 CONFIG_FILE = ".c3/config.json"
-__version__ = "2.158.6"
+__version__ = "2.165.2"
 
 # The PreToolUse matcher for native subagent calls (installer and hub migration).
 AGENT_MATCHER = "Agent|Task"
@@ -284,8 +289,10 @@ _STALE_MCP_TOOLS = {
 }
 
 # Claude Code built-in read/nav tools. Used across multiple tiers.
+# Allow rules name the tool alone: Claude Code reads `Tool(*)` in an allow rule
+# as "working directories only" and warns at startup.
 _CC_BUILTINS_READ = [
-    "Read(*)", "Glob(*)", "Grep(*)", "LS(*)",
+    "Read", "Glob", "Grep", "LS(*)",
     "NotebookRead(*)", "WebSearch",
     "Task",  # subagent launcher
     "TodoWrite", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "TaskOutput",
@@ -295,8 +302,20 @@ _CC_BUILTINS_READ = [
 
 # Claude Code built-in edit tools — present in standard/permissive only.
 _CC_BUILTINS_EDIT = [
+    "Write", "Edit", "MultiEdit(*)", "NotebookEdit",
+]
+
+# The read-only tier's deny rules for the same tools. In a deny rule `Tool(*)`
+# still blocks the tool everywhere.
+_CC_EDIT_DENY = [
     "Write(*)", "Edit(*)", "MultiEdit(*)", "NotebookEdit(*)",
 ]
+
+# Allow rules earlier versions wrote. Still C3-owned, so re-applying a tier
+# removes them instead of keeping them as the user's own.
+_RETIRED_ALLOW = {
+    "Read(*)", "Glob(*)", "Grep(*)", "Write(*)", "Edit(*)", "NotebookEdit(*)",
+}
 
 # Safe read-only shell commands (navigation + inspection, no writes).
 _BASH_READONLY = [
@@ -360,7 +379,7 @@ def _build_permission_tier(tier: str, include_mcp_wildcard: bool = False) -> dic
     if tier == "read-only":
         return {"permissions": {
             "allow": mcp + _CC_BUILTINS_READ + _BASH_READONLY,
-            "deny":  _CC_BUILTINS_EDIT + [
+            "deny":  _CC_EDIT_DENY + [
                 "Bash(rm -rf *)", "Bash(sudo *)", "Bash(eval *)",
             ],
         }}
@@ -410,7 +429,7 @@ def _c3_managed_permission_entries() -> tuple[set, set]:
     Used to tell C3-managed permission rules apart from user-added ones so a
     tier change replaces only the former and preserves the latter.
     """
-    managed_allow: set = set()
+    managed_allow: set = set(_RETIRED_ALLOW)
     managed_deny: set = set()
     for _tier in PERMISSION_TIERS:
         perms = _build_permission_tier(_tier, include_mcp_wildcard=True)["permissions"]
@@ -1045,8 +1064,15 @@ def _parse_cli_ide_arg(value: str) -> str:
     return normalized
 
 
-def _do_init(project_path: str, ide_name: str = None, no_embed: bool = False):
-    """Run the core init steps (shared by new install and re-init after clear/reset)."""
+def _do_init(project_path: str, ide_name: str = None, no_embed: bool = False,
+             rebuild_index: bool = True):
+    """Run the core init steps (shared by new install and re-init after clear/reset).
+
+    ``rebuild_index=False`` re-checks the stored code index file by file instead of
+    rebuilding it, but only when the project was last set up by this C3 version;
+    after an upgrade the chunker may have changed, so it rebuilds anyway.
+    """
+    prior_version = (load_config(project_path) or {}).get("version")
     config = _build_init_config(project_path)
     save_config(config, project_path)
 
@@ -1061,13 +1087,24 @@ def _do_init(project_path: str, ide_name: str = None, no_embed: bool = False):
     _prog = ProgressLine()
     _t0 = _t.perf_counter()
     indexer = CodeIndex(project_path)
-    result = indexer.build_index(
-        on_progress=lambda entries, files, chunks: _prog.update(
-            f"  scanning: {entries:,} entries | {files:,} files | {chunks:,} chunks"))
+
+    def _on_scan(entries, files, chunks):
+        _prog.update(f"  scanning: {entries:,} entries | {files:,} files | {chunks:,} chunks")
+
+    if not rebuild_index and prior_version == __version__:
+        result = indexer.refresh(on_progress=_on_scan)
+    else:
+        result = indexer.build_index(on_progress=_on_scan)
     _prog.done()
-    entries = result.get("entries_scanned", 0)
-    print(f"  Indexed {result['files_indexed']} files, {result['chunks_created']} chunks "
-          f"in {_t.perf_counter() - _t0:.1f}s ({entries:,} entries scanned)")
+    if result.get("mode") == "incremental":
+        updated = result["files_changed"] + result["files_added"]
+        print(f"  Index current: {result['files_indexed']} files, {result['chunks_total']} chunks; "
+              f"{updated} updated, {result['files_removed']} removed "
+              f"in {_t.perf_counter() - _t0:.1f}s (--rebuild-index for a full rebuild)")
+    else:
+        entries = result.get("entries_scanned", 0)
+        print(f"  Indexed {result['files_indexed']} files, {result['chunks_created']} chunks "
+              f"in {_t.perf_counter() - _t0:.1f}s ({entries:,} entries scanned)")
     capped = result.get("files_capped", 0)
     if capped:
         total = result["files_indexed"] + capped
@@ -1382,7 +1419,8 @@ def cmd_init(args):
     # â”€â”€ Non-interactive (--force) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     if getattr(args, "force", False):
         print("\n[--force] Applying update...")
-        _do_init(project_path, ide_name=requested_ide, no_embed=no_embed)
+        _do_init(project_path, ide_name=requested_ide, no_embed=no_embed,
+                 rebuild_index=bool(getattr(args, "rebuild_index", False)))
         if git_requested:
             _init_local_git_repo(project_path)
         _run_install_mcp(project_path, requested_ide, mcp_mode=getattr(args, "mcp_mode", "direct"), banner="Updating MCP tools...")
@@ -4441,14 +4479,11 @@ def cmd_pipe(args):
     return common_cmd_pipe(args, _command_deps())
 
 
-from services.claude_md import C3_COMPACT_WORKFLOW as _SHARED_C3_COMPACT_WORKFLOW
+from services.claude_md import C3_CLAUDE_WORKFLOW as _CLAUDE_MD_CONTENT
+from services.claude_md import C3_COMPACT_WORKFLOW as _C3_COMPACT_WORKFLOW
 from services.claude_md import VSCODE_INSTRUCTIONS_FILE
 from services.claude_md import VSCODE_SESSION_INIT as _VSCODE_SESSION_INIT
 from services.claude_md import adapt_workflow_for_ide as _adapt_workflow_for_ide
-
-_C3_COMPACT_WORKFLOW = _SHARED_C3_COMPACT_WORKFLOW
-
-_CLAUDE_MD_CONTENT = _C3_COMPACT_WORKFLOW
 
 # Copilot and Codex run without PreToolUse hooks and without /clear, so both
 # docs get the hookless restatement of the mandate (see PROFILES in core/ide.py).
@@ -5119,107 +5154,6 @@ def _uninstall_mcp_all(project_path: str, include_global: bool = True):
                     print(f"  Deleted empty directory {dname}/")
             except Exception:
                 pass
-
-
-_GLOBAL_CLAUDE_MD_CONTENT = """\
-# C3 - Global Enforcement (applies to all projects with C3 installed)
-
-## Tool Discipline
-When C3 MCP tools are available (c3_search, c3_read, c3_edit, c3_validate, etc.),
-you MUST use them instead of native tools (Read, Grep, Glob, Edit, Write).
-
-Native tools are blocked by PreToolUse hooks in C3 projects. Do NOT attempt them without
-a prior c3_* call — they will be denied.
-
-**This applies for the ENTIRE conversation**, not just the first few turns. Do not drift
-back to native tools as the task progresses.
-
-## Quick Reference
-- **Search**: `c3_search(query=..., action='code|files|semantic')` — before Grep/Glob
-- **Read**: `c3_read(file_path)` maps a file (or directory), then `c3_read(symbols=['Class.method'])` — before native Read
-- **Impact**: `c3_impact(target='symbol')` — blast-radius check before editing shared symbols
-- **Edit**: `c3_edit(file_path=..., old_string=..., new_string=...)` — before Edit/Write
-- **Validate**: `c3_validate(file_path=...)` — after every edit (pyright/tsc type check if installed)
-- **Filter**: `c3_filter(text=...)` — for terminal output >10 lines
-- **Shell**: `c3_shell(cmd, timeout=60)` — structured shell exec (tests/git/build). Auto-filters output, logs git mutations to the ledger. Native Bash for interactive/TTY only
-- **Memory**: `c3_memory(action='recall')` — full recall. `index` + `fetch` for token-efficient two-step retrieval
-- **Sessions** (v2.143.0+): `c3_session(action='note', data=<done>, reasoning=<next steps>)` before you stop; `c3_session(action='stale', target=<id>, reasoning=<why>)` when your work supersedes, finishes or abandons an earlier session (`action='list'` shows them). The Hub/Desk Sessions view resumes the rest
-- **Delegate**: `c3_delegate(task, task_type, context|file_path)` — your own provider one tier down (default `backend='host'`, `tier='small'`; Claude Code: Haiku) for bounded answers: summarize a diff/log, explain a function, triage a traceback. `scout=true` lets it look files up itself; `write_paths='a.py,b.py'` has Sonnet make a change you specified in only those files and return the diff. Multi-step work: the `c3-scout` (haiku) / `c3-worker` (sonnet) subagents; an `Agent` call with no `model` runs one tier below you (pass `model=` to choose)
-- **Local CI** (v2.79.0+): `c3_ci(action='inspect|run|rerun|failures')` — run THIS repo's real `.github/workflows` here instead of pushing for feedback. `run` executes in `needs` order; `failures` gives {file,line,message}; `rerun` retries only what failed. Only `FULL_CI_PASS` means safe to push — `PARTIAL_PASS` means something did not run (other OS, unsupported action, or your selection).
-- **Bitbucket** (v2.30.0+, when `c3 bitbucket login` has run): `c3_bitbucket(action='list_prs|get_pr|merge_pr|...')` — self-hosted Bitbucket Data Center / Server. Token in OS keyring; mutating actions auto-log to the edit ledger.
-- **Cross-project** (v2.31.0+): `c3_project(action='list|scan|search|read|edit|...', project='<name|path>')` — discover and operate on OTHER c3-installed projects. Reads run freely; writes (edit/shell/memory) need `allow_write=true`.
-- **Masked paths** (v2.63.0+): content prefixed `[c3-mask:transformed]` is a policy-transformed VIEW, not the file. Values may be synthetic, rows withheld, bodies stripped — don't copy literals out of it or infer completeness from it. Masked paths are read-only and refuse shell/git/validate/impact/filter/delegate (`[c3-mask:unsupported]`). That's policy, not a transient error — report the block instead of routing around it.
-- **Confirm holds** (v2.97.0+): `[c3-access:confirm]` is a PAUSE, not a block — a human must approve this exact write. Since v2.100.0 the agent-config files (`.mcp.json`, instruction docs, `.claude` hook/skill/agent/command bodies) hold by default in EVERY C3 project, reads stay open. Read the S8 tail: it names the filed request (`c3_override(action='wait', request_id='...', timeout_s=180)`, then retry the same call once if approved), or names a surface that files one, or gives a reason to obey. Never retry before a decision and never route around a hold via the shell.
-
-## Self-Check
-If you haven't called a c3_* tool in several turns during active development, re-engage
-the C3 workflow. Drift is the most common failure mode.
-"""
-
-
-# C3 marker used to detect whether the global CLAUDE.md was written by C3
-_GLOBAL_CLAUDE_MD_MARKER = "# C3 - Global Enforcement"
-
-
-def _ensure_global_claude_md() -> None:
-    """Write or update ~/.claude/CLAUDE.md with C3 discipline instructions.
-
-    - Creates the file if it doesn't exist.
-    - Updates the C3 section if present but outdated.
-    - Preserves any user-written content outside the C3 section.
-    """
-    global_md = Path.home() / ".claude" / "CLAUDE.md"
-    global_md.parent.mkdir(parents=True, exist_ok=True)
-
-    if not global_md.exists():
-        global_md.write_text(_GLOBAL_CLAUDE_MD_CONTENT, encoding="utf-8")
-        print(f"Wrote {global_md}  (global C3 enforcement)")
-        return
-
-    existing = global_md.read_text(encoding="utf-8")
-
-    # The C3-managed region is delimited by explicit BEGIN/END sentinels (the
-    # same ones used for project instruction docs). This is unambiguous, so
-    # user-written content outside the markers — including H1 headings that
-    # happen to mention "C3" or "Tool Discipline" — is never swallowed.
-    from services.claude_md import C3_BLOCK_BEGIN, C3_BLOCK_END, merge_c3_block
-
-    wrapped = f"{C3_BLOCK_BEGIN}\n{_GLOBAL_CLAUDE_MD_CONTENT.strip()}\n{C3_BLOCK_END}"
-
-    # Markers already present → surgical, marker-bounded replacement.
-    if C3_BLOCK_BEGIN in existing:
-        global_md.write_text(merge_c3_block(existing, wrapped), encoding="utf-8")
-        print(f"Updated {global_md}  (refreshed C3 enforcement)")
-        return
-
-    # Legacy marker-less C3 region → one-time migration into the marked block.
-    # Bound the region from the legacy heading to the NEXT top-level (``# ``)
-    # heading. C3's own content has exactly one H1 (the legacy heading itself),
-    # so the next H1 reliably marks where user content resumes; we deliberately
-    # do NOT skip H1s containing "C3"/"Tool Discipline" (the old heuristic did,
-    # which is what swallowed user headings).
-    if _GLOBAL_CLAUDE_MD_MARKER in existing:
-        start = existing.index(_GLOBAL_CLAUDE_MD_MARKER)
-        rest = existing[start + len(_GLOBAL_CLAUDE_MD_MARKER):]
-        end_offset = len(rest)  # default: to EOF
-        running = 0
-        for line in rest.split("\n"):
-            running += len(line) + 1
-            if line.startswith("# "):
-                end_offset = running - len(line) - 1
-                break
-        end = start + len(_GLOBAL_CLAUDE_MD_MARKER) + end_offset
-        before = existing[:start].rstrip()
-        after = existing[end:].lstrip()
-        parts = [p for p in (before, wrapped, after) if p]
-        global_md.write_text("\n\n".join(parts) + "\n", encoding="utf-8")
-        print(f"Updated {global_md}  (migrated C3 enforcement to markers)")
-        return
-
-    # User has their own CLAUDE.md with no C3 content — append the marked block.
-    merged = existing.rstrip() + "\n\n" + wrapped + "\n"
-    global_md.write_text(merged, encoding="utf-8")
-    print(f"Updated {global_md}  (appended C3 enforcement)")
 
 
 def _instruction_documents_for_project() -> list[tuple[str, str]]:
@@ -5984,12 +5918,15 @@ def cmd_install_mcp(args):
 
     _sync_project_instruction_docs(str(target), sm)
 
-    # ── User-global C3 enforcement ──────────────────────────────
     if profile.name == "claude-code":
+        from services.global_claude_md import retire
+        global_md = Path.home() / ".claude" / "CLAUDE.md"
         try:
-            _ensure_global_claude_md()
-        except Exception as e:
-            print(f"Warning: Could not update global CLAUDE.md: {e}")
+            said = retire(global_md)
+        except (OSError, UnicodeError) as e:
+            said = f"Warning: could not take C3's old rules out of {global_md}: {e}"
+        if said:
+            print(said)
 
     # ── Default Access Guard rules (first run only) ─────────────
     from services import access_guard
@@ -6600,11 +6537,19 @@ def _creds_cmd_backup(args, project_path: str) -> None:
     from services import credential_backup as backup
 
     action = args.backup_cmd
-    if action in ("init", "restore", "passphrase") and not sys.stdin.isatty():
+    if action == "init" and backup.is_enabled() and not backup.has_passphrase():
+        # C3 already turned the backup on with a device key; the user is
+        # here to add the passphrase.
+        action = "passphrase"
+    needs_passphrase = action in ("init", "passphrase") or (
+        action == "restore" and not backup.device_opens())
+    if needs_passphrase and not sys.stdin.isatty():
         print("[error] run this in your own terminal: the passphrase is read from "
               "the keyboard, never from a pipe or an argument.")
         return
     try:
+        if action in ("status", "sync"):
+            backup.ensure_default(_creds_known_projects(project_path))
         if action == "init":
             print("Choose a passphrase for the vault backup. Without it the backup "
                   "cannot be opened -- keep it in your password manager.")
@@ -6631,6 +6576,19 @@ def _creds_cmd_backup(args, project_path: str) -> None:
             if st["enabled"]:
                 print(f"Vault backup: on ({st['path']}, created {st['created']}) -- "
                       f"{st['backed_up']} value(s) held.")
+                if st["device"]:
+                    print("  opens on this Windows account without a prompt: a value "
+                          "the keychain loses is put back the next time it is read.")
+                if st["device"] and st["device_scheme"] == "dpapi-machine":
+                    print("  [warn] Windows could not use this account's own DPAPI key, "
+                          "so the copy is locked with this computer's key: an "
+                          "administrator, or anyone with the unencrypted disk, can "
+                          "open it.")
+                if not st["passphrase"]:
+                    print("  no passphrase set: if the Windows profile is reset this "
+                          "copy is lost too. Add one with `c3 creds backup passphrase`.")
+                elif not st["device"]:
+                    print("  opens with the passphrase only (`c3 creds backup restore`).")
             else:
                 print("Vault backup: off -- values live only in the OS keychain. "
                       "Turn it on with `c3 creds backup init`.")
@@ -6640,7 +6598,8 @@ def _creds_cmd_backup(args, project_path: str) -> None:
                 if st[key] and (st["enabled"] or key == "lost"):
                     print(f"  {label}: {', '.join(st[key])}")
         elif action == "restore":
-            passphrase = _creds_read_passphrase("Backup passphrase: ")
+            passphrase = (_creds_read_passphrase("Backup passphrase: ")
+                          if needs_passphrase else None)
             only = [n.strip() for n in (args.only or "").split(",") if n.strip()]
             out = backup.restore(passphrase, only=only or None)
             print(f"[OK] Restored {len(out['restored'])} value(s)"
@@ -6653,12 +6612,14 @@ def _creds_cmd_backup(args, project_path: str) -> None:
             if out["restored"]:
                 _creds_log_restore(out["restored"])
         else:  # passphrase
-            old = _creds_read_passphrase("Current passphrase: ")
+            had = backup.has_passphrase()
+            old = _creds_read_passphrase("Current passphrase: ") if had else None
             new = _creds_read_passphrase(
                 f"New passphrase (min {backup.MIN_PASSPHRASE} chars): ", confirm=True)
-            if old and new:
+            if new and (old or not had):
                 backup.change_passphrase(old, new)
-                print("[OK] Backup passphrase changed.")
+                print("[OK] Backup passphrase changed." if had else
+                      "[OK] Backup passphrase set. Keep it in your password manager.")
     except backup.BackupError as exc:
         print(f"[error] {exc}")
 
@@ -9589,6 +9550,43 @@ def _is_editable_install(package: str = "code-context-control") -> bool:
     return False
 
 
+def _package_files_in_use(package: str = "code-context-control") -> list[Path]:
+    """Installed files of `package` that Windows won't let pip move; empty elsewhere."""
+    dist = _installed_distribution(package)
+    if os.name != "nt" or dist is None:
+        return []
+    paths = {Path(dist.locate_file(f)).resolve() for f in dist.files or []}
+    # pip removes these too, whether or not its list of files has them.
+    from importlib.util import cache_from_source
+    for source in [path for path in paths if path.suffix == ".py"]:
+        paths |= {source.with_suffix(".pyc"), source.with_suffix(".pyo"), Path(cache_from_source(source))}
+    if not any(path.suffix == ".exe" for path in paths):
+        import sysconfig
+        scripts = Path(sysconfig.get_path("scripts"))
+        paths |= {(scripts / f"{e.name}.exe").resolve() for e in dist.entry_points}
+    in_use = []
+    for path in sorted(paths):
+        try:
+            os.rename(path, path)  # changes nothing, but needs the same access as a move
+        except OSError as e:
+            if e.winerror == 32:  # ERROR_SHARING_VIOLATION
+                in_use.append(path)
+    return in_use
+
+
+def _temp_dir_for_pip(package: str = "code-context-control") -> str | None:
+    """A new temp folder on the package's drive, or None when the usual one is on it.
+
+    pip moves the old launchers to its temp folder. Windows can move a running
+    one, such as the c3.exe that runs the upgrade, only within its drive.
+    """
+    import tempfile
+    site = Path(_installed_distribution(package).locate_file("")).resolve()
+    if os.name != "nt" or site.drive.lower() == Path(tempfile.gettempdir()).resolve().drive.lower():
+        return None
+    return tempfile.mkdtemp(prefix="c3-upgrade-", dir=site.parent)
+
+
 def cmd_upgrade(args):
     """Upgrade C3 to the latest PyPI release (or just check with --check)."""
     current = __version__
@@ -9613,13 +9611,28 @@ def cmd_upgrade(args):
         print("  Update with:  git pull")
         return
 
+    # pip deletes the old files before it reaches a locked one, and doesn't put
+    # them back. Every C3 hook then fails, which blocks the agents' tool calls.
+    in_use = _package_files_in_use()
+    if in_use:
+        print("  C3 is in use, so nothing was changed. Open files:")
+        for path in in_use:
+            print(f"    {path}")
+        print("  Close the agent sessions and apps that use C3, then run  c3 upgrade  again.")
+        sys.exit(1)
+
     print("  Upgrading via pip (this may take a minute)...")
     cmd = [sys.executable, "-m", "pip", "install", "-U", "code-context-control[tui]"]
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True)
+        temp_dir = _temp_dir_for_pip()
+        env = {**os.environ, "TMPDIR": temp_dir} if temp_dir else None
+        result = subprocess.run(cmd, capture_output=True, text=True, env=env)
     except Exception as e:
         print(f"  Upgrade failed to launch pip: {e}")
         sys.exit(1)
+    if temp_dir:
+        import shutil
+        shutil.rmtree(temp_dir, ignore_errors=True)
     if result.returncode != 0:
         print("  pip upgrade failed:")
         print((result.stderr or result.stdout or "").strip()[-1000:])

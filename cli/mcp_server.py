@@ -21,6 +21,11 @@ from typing import Any
 # Add parent to path for imports
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+# Before anything can import numpy (lifespan imports it before the threads).
+from core import blas_threads  # noqa: E402
+
+blas_threads.limit()
+
 try:
     from fastmcp import Context, FastMCP
 except Exception:
@@ -87,28 +92,12 @@ _IDE_PROFILE = get_profile(_IDE_NAME)
 
 
 def _build_instructions(ide_name: str) -> str:
-    """Build compact MCP instructions. Optimized for minimal token overhead.
+    """The rules a session starts with: ``C3_CORE``, plus what only one host needs."""
+    from services.claude_md import C3_CORE
 
-    Structure: intent-keyed one-liners so Claude can route by goal, not
-    by tool-name memorization. Each line = one intent → one tool.
-    """
-    return (
-        "C3 — local code intelligence. Route by goal:\n"
-        "  FIND candidates → c3_search\n"
-        "  MAP a file/dir → c3_read(file_path) with no symbols (comma paths batch), then READ → c3_read(symbols=…)\n"
-        "  EDIT code → c3_edit (always; it logs to the ledger automatically)\n"
-        "  VALIDATE after every edit → c3_validate\n"
-        "  BLAST RADIUS before shared-symbol edits → c3_impact\n"
-        "  DISTILL terminal/log output >10 lines → c3_filter\n"
-        "  EXECUTE shell (tests/git/build) → c3_shell\n"
-        "  RECALL cross-session knowledge → c3_memory(action='recall') (index+fetch for large stores)\n"
-        "  TRACK durable tasks/milestones/decisions + time → c3_task\n"
-        "  AGENT CONFIG inventory/history/diff/restore → c3_artifacts\n"
-        "  SNAPSHOT before /clear → c3_session(action='snapshot')\n"
-        "  HEALTH/budget checks → c3_status\n"
-        "  OFFLOAD to another model → c3_delegate\n"
-        "PLAN MODE: all read-only actions above are safe."
-    )
+    if ide_name == "claude-code":
+        return C3_CORE + "\n- An Agent call with no model runs one tier below you; pass model= to choose."
+    return C3_CORE
 
 
 # ── Host session id (the join key between hook rows and MCP rows) ──────────
@@ -349,26 +338,33 @@ async def lifespan(server):
 
         threading.Thread(target=_bg_build, daemon=True, name="c3-initial-index").start()
     else:
+        # Bound here too: the `import threading` lines in this function make
+        # the name local, so the module import is not visible.
+        import threading
+
         services.indexer._load_index()
-        # Build/update embedding index + warm SLTM in background. Deferred off
-        # the handshake path: build()/warm() lazily init the heavy backends, so
-        # this must NOT gate on .ready synchronously here.
-        if services.embedding_index or services.vector_store:
-            import threading
+        # In the background: re-check the stored index against the files (a
+        # git pull while no server ran leaves it stale), then build/update the
+        # embedding index and warm SLTM. Deferred off the handshake path:
+        # build()/warm() lazily init the heavy backends, so this must NOT gate
+        # on .ready synchronously here.
+        def _bg_embed():
+            try:
+                services.indexer.refresh_stale()
+            except Exception:
+                pass
+            if services.embedding_index:
+                try:
+                    services.embedding_index.build(services.indexer)
+                except Exception:
+                    pass
+            if services.vector_store:
+                try:
+                    services.vector_store.warm()
+                except Exception:
+                    pass
 
-            def _bg_embed():
-                if services.embedding_index:
-                    try:
-                        services.embedding_index.build(services.indexer)
-                    except Exception:
-                        pass
-                if services.vector_store:
-                    try:
-                        services.vector_store.warm()
-                    except Exception:
-                        pass
-
-            threading.Thread(target=_bg_embed, daemon=True, name="c3-embed-index").start()
+        threading.Thread(target=_bg_embed, daemon=True, name="c3-embed-index").start()
 
         # Build/update doc index in background for Local RAG Pipeline
         if services.doc_index:
@@ -795,7 +791,7 @@ def _finalize_response(ctx: Context, tool_name: str, args: dict,
 # Each tool's first docstring line should state WHEN to reach for it —
 # that's what Claude reads when selecting between tools.
 
-@mcp.tool()
+@mcp.tool(annotations={"readOnlyHint": True})
 async def c3_search(query: str, action: str = "code", top_k: int = 3,
               max_tokens: int = 1200, prefetch: bool = False,
               scope: str = "", ignore_case: bool = False,
@@ -889,7 +885,7 @@ async def c3_memory(action: str, query: str = "", fact: str = "",
         )
 
 
-@mcp.tool()
+@mcp.tool(annotations={"readOnlyHint": True})
 async def c3_read(file_path: str, symbols: Any = None, lines: Any = None,
             include_docstrings: bool = True, ctx: Context = None) -> str:
     """READ source, or MAP a file when called with only file_path (read-only, plan-mode safe).
@@ -1161,6 +1157,8 @@ async def c3_override(action: str = "list", path: str = "", tool: str = "",
     """ASK A HUMAN to allow ONE blocked call — never a policy change.
     actions: request, status, wait (blocks timeout_s: default 60, max 180), list, withdraw.
     request: path = the exact blocked path; why = one concrete sentence for the human.
+    wait, status, withdraw: request_id = the id a [c3-access:confirm] hold names. "Still pending" is
+    not a no: wait again or do other work. After a yes, repeat the same call once, on the same tool.
     A yes mints a single-use, session-bound, path-exact grant with a short TTL; the
     rule that blocked you stays in force. There is NO approve action here — only the
     user can decide, from their phone or `c3 override approve`.

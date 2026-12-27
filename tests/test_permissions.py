@@ -30,8 +30,8 @@ def _registered_c3_tools() -> set[str]:
     """Scrape cli/mcp_server.py for @mcp.tool() async def c3_* registrations."""
     mcp_server = Path(__file__).parent.parent / "cli" / "mcp_server.py"
     text = mcp_server.read_text(encoding="utf-8")
-    # Match: @mcp.tool() (+newline) async def c3_xxx(
-    pattern = re.compile(r"@mcp\.tool\(\)\s*\nasync\s+def\s+(c3_\w+)\s*\(")
+    # Match both bare decorators and those that declare tool annotations.
+    pattern = re.compile(r"@mcp\.tool\(.*\)\s*\nasync\s+def\s+(c3_\w+)\s*\(")
     return {f"mcp__c3__{name}" for name in pattern.findall(text)}
 
 
@@ -39,6 +39,7 @@ class TestPermissionRegistry(unittest.TestCase):
     def test_all_registered_tools_in_allow_list(self):
         """_C3_MCP_ALLOW must include every c3_* tool registered in mcp_server.py."""
         registered = _registered_c3_tools()
+        self.assertTrue({"mcp__c3__c3_read", "mcp__c3__c3_search"} <= registered)
         allow_set = set(_C3_MCP_ALLOW)
         missing = registered - allow_set
         self.assertFalse(
@@ -80,6 +81,15 @@ class TestTierBuilder(unittest.TestCase):
         deny = set(perms["deny"])
         self.assertIn("Write(*)", deny)
         self.assertIn("Edit(*)", deny)
+
+    def test_file_tool_allow_rules_name_the_tool_alone(self):
+        starred = {f"{t}(*)" for t in ("Read", "Glob", "Grep", "Write", "Edit", "NotebookEdit")}
+        for tier in PERMISSION_TIERS:
+            allow = set(_build_permission_tier(tier)["permissions"]["allow"])
+            self.assertFalse(starred & allow, f"Tier '{tier}' allows {starred & allow}")
+        standard = _build_permission_tier("standard")["permissions"]["allow"]
+        for tool in ("Read", "Glob", "Grep", "Write", "Edit", "NotebookEdit"):
+            self.assertIn(tool, standard)
 
     def test_permissive_no_deny(self):
         perms = _build_permission_tier("permissive")["permissions"]
@@ -205,6 +215,22 @@ class TestApplyPreservesOtherKeys(unittest.TestCase):
             # Tier stored in .c3/config.json
             cfg = json.loads((project / ".c3" / "config.json").read_text(encoding="utf-8"))
             self.assertEqual(cfg["permission_tier"], "standard")
+
+    def test_reapplying_a_tier_replaces_old_star_allow_rules(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            project = self._setup_project(tmpdir)
+            settings = project / ".claude" / "settings.local.json"
+            settings.write_text(json.dumps({"permissions": {"allow": [
+                "Read(*)", "Glob(*)", "Grep(*)", "Write(*)", "Edit(*)",
+                "NotebookEdit(*)", "Bash(mycustomtool:*)",
+            ]}}), encoding="utf-8")
+            _apply_permission_tier(str(project), "standard")
+            allow = json.loads(settings.read_text(encoding="utf-8"))["permissions"]["allow"]
+            self.assertNotIn("Read(*)", allow)
+            self.assertNotIn("Write(*)", allow)
+            self.assertIn("Read", allow)
+            self.assertIn("Write", allow)
+            self.assertIn("Bash(mycustomtool:*)", allow)
 
     def test_tier_switch_drops_previous_tier_entries(self):
         with tempfile.TemporaryDirectory() as tmpdir:

@@ -414,7 +414,7 @@ A grant authorises a retry **iff all of these hold**:
 Any mismatch ⇒ ordinary denial, and the near-miss is recorded so the phone can
 show *"the agent retried with a different path than you approved."*
 
-**Why condition 1 has a second form (v2.158.6).** The hooks run without
+**Why condition 1 has a second form (v2.165.2).** The hooks run without
 `--project` and evaluate under the session's cwd, which moves within a session
 (a `cd` into a linked worktree, back to the main checkout, into a sibling). A
 request is filed, and `decide` mints its grant, into whichever project the cwd

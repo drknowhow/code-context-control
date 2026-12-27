@@ -72,14 +72,12 @@ def test_install_mcp_flag_and_wiring():
 
 
 def test_instruction_surfaces_teach_host_tier_scout_and_subagents():
-    from cli.c3 import _GLOBAL_CLAUDE_MD_CONTENT
     from services.claude_md import C3_COMPACT_WORKFLOW
 
-    for text in (C3_COMPACT_WORKFLOW, _GLOBAL_CLAUDE_MD_CONTENT):
-        line = next(ln for ln in text.splitlines() if "c3_delegate(" in ln)
-        for needle in ("host", "tier", "scout", "write_paths", "c3-scout", "c3-worker"):
-            assert needle in line, (needle, line)
-        assert "backend='ollama|" not in line
+    line = next(ln for ln in C3_COMPACT_WORKFLOW.splitlines() if "c3_delegate(" in ln)
+    for needle in ("host", "tier", "scout", "write_paths", "c3-scout", "c3-worker"):
+        assert needle in line, (needle, line)
+    assert "backend='ollama|" not in line
 
 
 def test_status_budget_view_reports_delegation(tmp_path):

@@ -106,9 +106,9 @@ call.
    UserPromptSubmit hook returns, so C3's prompt recall injection cannot reach the
    model. C3 does not register that hook at all, which also saves a process spawn
    per prompt. Call `c3_memory(action='recall')` explicitly instead.
-4. **The C3 block can load twice.** Grok reads `AGENTS.md` and also `CLAUDE.md`
-   when both exist. In a project with both Claude Code and Grok installed, the
-   model sees C3's instructions in both files. This costs context but is harmless.
+4. **Two C3 blocks can load.** Grok reads `AGENTS.md` and also `CLAUDE.md` when
+   both exist. Since 2.165 the one in `CLAUDE.md` is two lines that point to the
+   MCP server's instructions, so this costs almost nothing.
 5. **The Stop hook never prints.** Context returned from a Grok Stop hook makes
    the agent keep working. C3's Stop route still does its bookkeeping, but on Grok
    it emits nothing to stdout.

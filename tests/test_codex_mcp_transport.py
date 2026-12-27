@@ -32,6 +32,11 @@ def _exercise(host: str, tmp_path: Path) -> None:
     from mcp.client.stdio import stdio_client
     from mcp.types import Implementation
 
+    sys.path.insert(0, str(REPO))  # this child runs from tests/, and a C3 may be installed
+    from test_start_core import HandedOffRules
+
+    from services.claude_md import C3_CORE
+
     project = tmp_path / "project with spaces"
     project.mkdir()
     c3 = project / ".c3"
@@ -66,8 +71,18 @@ def _exercise(host: str, tmp_path: Path) -> None:
                                          client_info=Implementation(name=host, version="test")) as client:
                     initialized = await client.initialize()
                     assert "C3" in _field(initialized, "serverInfo", "server_info").name
+                    extra = "\n- An Agent call with no model runs one tier below you; pass model= to choose."
+                    assert initialized.instructions == C3_CORE + (extra if host == "claude-code" else "")
                     tools = await client.list_tools()
-                    assert "c3_read" in {t.name for t in tools.tools}
+                    assert {"c3_shell", "c3_edit", "c3_memory"} <= {t.name for t in tools.tools}
+                    described = {t.name: t.description for t in tools.tools}
+                    for name, needles in HandedOffRules.RULES.items():
+                        assert all(needle in described[name] for needle in needles), name
+                    read_only = {
+                        t.name for t in tools.tools
+                        if t.annotations and _field(t.annotations, "readOnlyHint", "read_only_hint")
+                    }
+                    assert read_only == {"c3_read", "c3_search"}
                     response = await client.call_tool("c3_read", {"file_path": "example.py", "lines": [1, 2]})
                     assert not _field(response, "isError", "is_error")
                     assert "42" in "\n".join(getattr(c, "text", "") for c in response.content)

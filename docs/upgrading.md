@@ -35,10 +35,18 @@ generates or syncs it.
 
 ### Stop the MCP server first
 
-Stop any running `c3-mcp` server or CLI before `c3 upgrade`. A live process can
-hold package files open, which leaves pip's `~`-prefixed backup directories
-(`~ervices`, `~ools`, …) in `site-packages`. Those are inert and safe to delete
-once the upgrade completes.
+On Windows, close every agent session and app that uses C3 before you upgrade.
+pip can't move a file that a program holds open, as every running `c3-mcp.exe`
+does. `c3 upgrade` checks for such files first, names them and changes nothing. Don't start a session while it runs.
+`pip install -U` and `pipx upgrade` don't check: they can stop halfway with
+`[WinError 32]` or `[WinError 5]` and leave part of C3 removed, and then its
+hooks block the agents' tool calls.
+
+If that happened, close the sessions and run
+`python -m pip install --force-reinstall --no-deps "code-context-control[tui]"`
+with the same Python. The `~`-prefixed directories that pip leaves in
+`site-packages` (`~ervices`, `~ore`, …) are safe to delete once `c3 --version`
+works again.
 
 ## Large repositories
 
