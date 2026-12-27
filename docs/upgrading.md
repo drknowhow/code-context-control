@@ -37,9 +37,10 @@ generates or syncs it.
 
 On Windows, close every agent session and app that uses C3 before you upgrade.
 pip can't replace a running `c3-mcp.exe`. `c3 upgrade` checks for that, names
-the open files and changes nothing. `pip install -U` and `pipx upgrade` don't
-check: they can stop halfway with `[WinError 32]` and leave part of C3 removed,
-and then its hooks block the agents' tool calls.
+the open files and changes nothing. Don't start a session while it runs.
+`pip install -U` and `pipx upgrade` don't check: they can stop halfway with
+`[WinError 32]` or `[WinError 5]` and leave part of C3 removed, and then its
+hooks block the agents' tool calls.
 
 If that happened, close the sessions and run
 `python -m pip install --force-reinstall --no-deps "code-context-control[tui]"`

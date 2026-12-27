@@ -9555,10 +9555,14 @@ def _package_files_in_use(package: str = "code-context-control") -> list[Path]:
     dist = _installed_distribution(package)
     if os.name != "nt" or dist is None:
         return []
-    import sysconfig
-    scripts = Path(sysconfig.get_path("scripts"))
     paths = {Path(dist.locate_file(f)).resolve() for f in dist.files or []}
-    paths |= {(scripts / f"{e.name}.exe").resolve() for e in dist.entry_points}
+    # pip removes these too, whether or not its list of files has them.
+    folders = {path.parent for path in paths if path.suffix == ".py"}
+    paths |= {pyc for folder in folders for pyc in (folder / "__pycache__").glob("*.pyc")}
+    if not any(path.suffix == ".exe" for path in paths):
+        import sysconfig
+        scripts = Path(sysconfig.get_path("scripts"))
+        paths |= {(scripts / f"{e.name}.exe").resolve() for e in dist.entry_points}
     in_use = []
     for path in sorted(paths):
         try:
@@ -9567,6 +9571,19 @@ def _package_files_in_use(package: str = "code-context-control") -> list[Path]:
             if e.winerror == 32:  # ERROR_SHARING_VIOLATION
                 in_use.append(path)
     return in_use
+
+
+def _temp_dir_for_pip(package: str = "code-context-control") -> str | None:
+    """A new temp folder on the package's drive, or None when the usual one is on it.
+
+    pip moves the old launchers to its temp folder. Windows can move a running
+    one, such as the c3.exe that runs the upgrade, only within its drive.
+    """
+    import tempfile
+    site = Path(_installed_distribution(package).locate_file("")).resolve()
+    if os.name != "nt" or site.drive.lower() == Path(tempfile.gettempdir()).resolve().drive.lower():
+        return None
+    return tempfile.mkdtemp(prefix="c3-upgrade-", dir=site.parent)
 
 
 def cmd_upgrade(args):
@@ -9606,10 +9623,15 @@ def cmd_upgrade(args):
     print("  Upgrading via pip (this may take a minute)...")
     cmd = [sys.executable, "-m", "pip", "install", "-U", "code-context-control[tui]"]
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True)
+        temp_dir = _temp_dir_for_pip()
+        env = {**os.environ, "TMPDIR": temp_dir} if temp_dir else None
+        result = subprocess.run(cmd, capture_output=True, text=True, env=env)
     except Exception as e:
         print(f"  Upgrade failed to launch pip: {e}")
         sys.exit(1)
+    if temp_dir:
+        import shutil
+        shutil.rmtree(temp_dir, ignore_errors=True)
     if result.returncode != 0:
         print("  pip upgrade failed:")
         print((result.stderr or result.stdout or "").strip()[-1000:])

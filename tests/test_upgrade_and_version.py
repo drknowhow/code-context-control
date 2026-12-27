@@ -68,6 +68,7 @@ class TestCmdUpgrade(unittest.TestCase):
              mock.patch.object(c3mod, "_installed_distribution", return_value=object()), \
              mock.patch.object(c3mod, "_is_editable_install", return_value=False), \
              mock.patch.object(c3mod, "_package_files_in_use", return_value=[]), \
+             mock.patch.object(c3mod, "_temp_dir_for_pip", return_value=None), \
              mock.patch("subprocess.run", return_value=fake) as run:
             self._run(check=False)
         run.assert_called_once()
@@ -110,6 +111,36 @@ class TestPackageFilesInUse(unittest.TestCase):
             self.assertEqual(self._in_use(), [self.launcher])
         self.assertEqual(self._in_use(), [])
         self.assertEqual(self.launcher.read_bytes(), b"launcher")
+
+    @unittest.skipUnless(sys.platform == "win32", "only Windows locks open files")
+    def test_finds_an_open_cache_file_that_pip_does_not_list(self):
+        cache = self.root / "pkg" / "__pycache__" / "mod.cpython-314.pyc"
+        cache.parent.mkdir(parents=True)
+        cache.write_bytes(b"cache")
+        self.dist.files.append("pkg/mod.py")
+        with cache.open("rb"):
+            self.assertEqual(self._in_use(), [cache])
+
+    @unittest.skipUnless(sys.platform == "win32", "only Windows locks open files")
+    def test_ignores_another_copys_launcher_when_pip_lists_its_own(self):
+        other = self.root / "other"
+        other.mkdir()
+        (other / "c3.exe").write_bytes(b"other copy")
+        self.dist.entry_points = [SimpleNamespace(name="c3")]
+        with mock.patch("sysconfig.get_path", return_value=str(other)), (other / "c3.exe").open("rb"):
+            self.assertEqual(self._in_use(), [])
+            self.dist.files = ["gone.py"]
+            self.assertEqual(self._in_use(), [other / "c3.exe"])
+
+    @unittest.skipUnless(sys.platform == "win32", "drives are a Windows matter")
+    def test_pip_gets_a_temp_folder_on_the_packages_drive(self):
+        site = self.root / "site-packages"
+        site.mkdir()
+        self.dist.locate_file = lambda f: site / f
+        with mock.patch.object(c3mod, "_installed_distribution", return_value=self.dist):
+            self.assertIsNone(c3mod._temp_dir_for_pip())
+            with mock.patch("tempfile.gettempdir", return_value="?:\\temp"):
+                self.assertEqual(Path(c3mod._temp_dir_for_pip()).parent, self.root)
 
     @unittest.skipIf(sys.platform == "win32", "Windows does lock open files")
     def test_open_files_do_not_matter_off_windows(self):
