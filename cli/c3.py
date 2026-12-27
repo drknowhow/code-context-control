@@ -96,7 +96,7 @@ console = Console() if HAS_RICH else None
 # Config
 CONFIG_DIR = ".c3"
 CONFIG_FILE = ".c3/config.json"
-__version__ = "2.165.0"
+__version__ = "2.165.1"
 
 # The PreToolUse matcher for native subagent calls (installer and hub migration).
 AGENT_MATCHER = "Agent|Task"
@@ -9550,6 +9550,25 @@ def _is_editable_install(package: str = "code-context-control") -> bool:
     return False
 
 
+def _package_files_in_use(package: str = "code-context-control") -> list[Path]:
+    """Installed files of `package` that Windows won't let pip move; empty elsewhere."""
+    dist = _installed_distribution(package)
+    if os.name != "nt" or dist is None:
+        return []
+    import sysconfig
+    scripts = Path(sysconfig.get_path("scripts"))
+    paths = {Path(dist.locate_file(f)).resolve() for f in dist.files or []}
+    paths |= {(scripts / f"{e.name}.exe").resolve() for e in dist.entry_points}
+    in_use = []
+    for path in sorted(paths):
+        try:
+            os.rename(path, path)  # changes nothing, but needs the same access as a move
+        except OSError as e:
+            if e.winerror == 32:  # ERROR_SHARING_VIOLATION
+                in_use.append(path)
+    return in_use
+
+
 def cmd_upgrade(args):
     """Upgrade C3 to the latest PyPI release (or just check with --check)."""
     current = __version__
@@ -9573,6 +9592,16 @@ def cmd_upgrade(args):
         print("  C3 is installed in editable/development mode (pip install -e .).")
         print("  Update with:  git pull")
         return
+
+    # pip deletes the old files before it reaches a locked one, and doesn't put
+    # them back. Every C3 hook then fails, which blocks the agents' tool calls.
+    in_use = _package_files_in_use()
+    if in_use:
+        print("  C3 is in use, so nothing was changed. Open files:")
+        for path in in_use:
+            print(f"    {path}")
+        print("  Close the agent sessions and apps that use C3, then run  c3 upgrade  again.")
+        sys.exit(1)
 
     print("  Upgrading via pip (this may take a minute)...")
     cmd = [sys.executable, "-m", "pip", "install", "-U", "code-context-control[tui]"]

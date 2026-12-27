@@ -4,6 +4,17 @@ All notable changes to Code Context Control (C3) are documented here.
 The format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.165.1] - 2026-12-26
+
+### Fixed
+
+- `c3 upgrade` on Windows no longer breaks C3 when it is in use. pip can't
+  replace a running `c3-mcp.exe`, and by the time it stopped there it had
+  removed part of the package. Every C3 hook then failed, which blocked tool
+  calls in all open sessions. `c3 upgrade` now looks for open files first,
+  names them and changes nothing. `pip install -U` and `pipx upgrade` don't
+  have this check: close your sessions before you run them.
+
 ## [2.165.0] - 2026-12-26
 
 ### Changed — C3's rules load once, and take about 0.4k tokens instead of 7.6k
