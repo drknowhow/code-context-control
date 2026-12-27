@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
+from importlib.util import cache_from_source
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -113,13 +114,17 @@ class TestPackageFilesInUse(unittest.TestCase):
         self.assertEqual(self.launcher.read_bytes(), b"launcher")
 
     @unittest.skipUnless(sys.platform == "win32", "only Windows locks open files")
-    def test_finds_an_open_cache_file_that_pip_does_not_list(self):
-        cache = self.root / "pkg" / "__pycache__" / "mod.cpython-314.pyc"
-        cache.parent.mkdir(parents=True)
-        cache.write_bytes(b"cache")
+    def test_finds_open_cache_files_of_its_own_modules_only(self):
+        source = self.root / "pkg" / "mod.py"
+        cached = Path(cache_from_source(source))
+        cached.parent.mkdir(parents=True)
         self.dist.files.append("pkg/mod.py")
-        with cache.open("rb"):
-            self.assertEqual(self._in_use(), [cache])
+        for cache, expected in ((cached, [cached]),
+                                (source.with_suffix(".pyc"), [source.with_suffix(".pyc")]),
+                                (Path(cache_from_source(source.with_name("other.py"))), [])):
+            cache.write_bytes(b"cache")
+            with self.subTest(cache=cache.name), cache.open("rb"):
+                self.assertEqual(self._in_use(), expected)
 
     @unittest.skipUnless(sys.platform == "win32", "only Windows locks open files")
     def test_ignores_another_copys_launcher_when_pip_lists_its_own(self):

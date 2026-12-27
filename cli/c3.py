@@ -9557,8 +9557,9 @@ def _package_files_in_use(package: str = "code-context-control") -> list[Path]:
         return []
     paths = {Path(dist.locate_file(f)).resolve() for f in dist.files or []}
     # pip removes these too, whether or not its list of files has them.
-    folders = {path.parent for path in paths if path.suffix == ".py"}
-    paths |= {pyc for folder in folders for pyc in (folder / "__pycache__").glob("*.pyc")}
+    from importlib.util import cache_from_source
+    for source in [path for path in paths if path.suffix == ".py"]:
+        paths |= {source.with_suffix(".pyc"), source.with_suffix(".pyo"), Path(cache_from_source(source))}
     if not any(path.suffix == ".exe" for path in paths):
         import sysconfig
         scripts = Path(sysconfig.get_path("scripts"))

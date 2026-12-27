@@ -8,12 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- `c3 upgrade` on Windows refuses to start while C3 is in use. pip can't
-  replace a running `c3-mcp.exe`, and by the time it stopped there it had
-  removed part of the package. Every C3 hook then failed, which blocked tool
-  calls in all open sessions. `c3 upgrade` now looks for open files first,
-  names them and changes nothing. It can't stop a session that starts while
-  pip runs. `pip install -U` and `pipx upgrade` don't have this check: close
+- `c3 upgrade` on Windows refuses to start while a program holds one of C3's
+  files open, as every running `c3-mcp.exe` does. pip can't move such a file,
+  and by the time it stopped there it had removed part of the package. Every
+  C3 hook then failed, which blocked tool calls in all open sessions.
+  `c3 upgrade` now looks for such files first, names them and changes nothing.
+  It can't stop a session that starts while pip runs. `pip install -U` and `pipx upgrade` don't have this check: close
   your sessions before you run them.
 - `c3 upgrade` works on Windows when the temp folder is on another drive than
   Python. It failed in the same way there, even with nothing else running.
